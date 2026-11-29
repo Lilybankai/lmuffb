@@ -22,6 +22,14 @@ struct Settings {
     // ---- LMU bridge (not AC EVO settings, these adapt LMU's signal) ----
     float refTorqueNm   = 20.f;  // LMU steering shaft torque that maps to 100% signal before gain
     float smoothingMs   = 0.f;   // extra low-pass on the base torque (0 = off)
+    float centerBoost   = 0.06f; // lifts small forces near centre (fills the dead spot)
+    float prediction    = 0.0f;  // 0 = interpolate (1 telemetry frame of lag), 1 = extrapolate (no lag)
+                                 // keep at 0: LMU's shaft torque carries 50 Hz flicker that extrapolation doubles
+    // Stability damper: computed by MyFFB from wheel velocity and sent in the constant force,
+    // so Pit House's "game damping" % does not scale it.
+    float lowSpeedDamping = 0.5f;  // strong when parked, fades out by ~30 km/h (kills parked wobble)
+    float hsDamping     = 0.15f;   // fades in from ~55 to ~180 km/h
+    float parkingForce  = 0.5f;    // scales LMU torque below ~20 km/h (LMU's parked tyres are very stiff)
     bool  useGameFfb    = false; // base signal: false = mSteeringShaftTorque, true = generic.FFBTorque
     bool  invert        = false; // flip force direction
     float masterLimit   = 1.00f; // hard cap on output (safety)

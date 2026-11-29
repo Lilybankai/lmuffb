@@ -39,6 +39,9 @@ public:
     void TestPulse() { pulse_ = true; }
     void Reconnect() { reconnect_ = true; }
     void Calibrate() { calib_ = true; }
+    void Record(double seconds) { recordReq_ = seconds; }
+    double RecordingLeft() const { return recordLeft_; }
+    std::wstring LastLog() { std::lock_guard<std::mutex> g(stm_); return lastLog_; }
     // Result of the last calibration: +1 / -1 = success, 99 = failed (wheel didn't move), 0 = none pending.
     int TakeCalibResult() { return calibResult_.exchange(0); }
 private:
@@ -48,6 +51,8 @@ private:
     std::thread th_;
     std::atomic<bool> run_{false}, enabled_{true}, pulse_{false}, reconnect_{true}, calib_{false};
     std::atomic<int> calibResult_{0};
+    std::atomic<double> recordReq_{0}, recordLeft_{0};
+    std::wstring lastLog_;
     std::mutex sm_, stm_;
     Settings set_;
     EngineStatus st_;

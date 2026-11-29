@@ -1,6 +1,7 @@
 #include "engine.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <mmsystem.h>
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
@@ -50,7 +51,7 @@ void Engine::Run() {
 
     // Interpolation state
     uint64_t lastFrame = 0; int64_t lastRecv = 0;
-    double prevBase = 0, curBase = 0, framePeriod = 0.01;
+    double prevBase = 0, curBase = 0, framePeriod = 0.01, lastRawNm = 0;
     double smooth = 0;
     // Effect state (updated per telemetry frame)
     double hpL = 0, hpR = 0, lastVL = 0, lastVR = 0; bool haveLastV = false;
@@ -64,6 +65,8 @@ void Engine::Run() {
     long lastX = 0; double lastDeg = 0, velF = 0;
     int calibTicks = 0; long calibStartX = 0;
     int64_t lastTick = Qpc();
+    // Recorder (one CSV row per engine tick while recording)
+    FILE* rec = nullptr; double recLeft = 0, recT = 0;
     int clipCount = 0, tickCount = 0; int64_t rateT0 = Qpc();
     float clipPct = 0, loopHz = 0;
 
@@ -133,7 +136,10 @@ void Engine::Run() {
             double per = lastRecv ? (t.recvQpc - lastRecv) / QpcFreq() : 0.01;
             framePeriod = Clamp(per, 0.002, 0.1);
             lastRecv = t.recvQpc; lastFrame = t.frame;
-            prevBase = curBase; curBase = t.shaftTorqueNm;
+            // 2-sample average: LMU's shaft torque carries a 50 Hz component that flips sign every
+            // frame (Nyquist at 100 Hz telemetry). Averaging two frames cancels it (~5 ms delay).
+            prevBase = curBase; curBase = 0.5 * (t.shaftTorqueNm + lastRawNm);
+            lastRawNm = t.shaftTorqueNm;
 
             // Road: high-pass (~5 Hz) of each front tyre's vertical deflection, use L-R difference.
             double vL = t.vertDefl[0], vR = t.vertDefl[1];
@@ -156,14 +162,25 @@ void Engine::Run() {
         double baseNm, baseNorm;
         if (s.useGameFfb) { baseNm = t.gameFfbTorque; baseNorm = t.gameFfbTorque; }
         else {
-            baseNm = prevBase + (curBase - prevBase) * alpha;
+            // prediction 0: interpolate prev->cur (smooth, one frame late)
+            // prediction 1: extrapolate cur + slope (no frame lag, slightly noisier)
+            double p = Clamp((double)s.prediction, 0.0, 1.0);
+            baseNm = prevBase + (curBase - prevBase) * (alpha + p);
             baseNorm = baseNm / std::max(1.0f, s.refTorqueNm);
+            // Parked/very slow: LMU's tyres act like a very stiff spring -> scale down to avoid oscillation.
+            double park = Clamp(t.speedMs / 5.5, 0.0, 1.0); // full force by ~20 km/h
+            baseNorm *= s.parkingForce + (1.0 - s.parkingForce) * park;
         }
         if (s.smoothingMs > 0.5f) {
             double a = dt / (s.smoothingMs / 1000.0 + dt);
             smooth += a * (baseNorm - smooth);
             baseNorm = smooth;
         } else smooth = baseNorm;
+        // Center boost: smooth "minimum force" so small torques near centre aren't lost.
+        if (s.centerBoost > 0.f) {
+            double b = Clamp((double)s.centerBoost, 0.0, 0.5);
+            baseNorm = baseNorm * (1.0 - b) + b * tanh(baseNorm / 0.12); // wide knee: no notch at centre
+        }
 
         // ---- effects ----
         double speed = t.speedMs;
@@ -209,7 +226,17 @@ void Engine::Run() {
             !t.onTrack ? L"not in a car" :
             age >= 0.15 ? L"telemetry not updating (paused / menu?)" : L"sending forces";
         fade = Clamp(fade + (active ? dt / 0.5 : -dt / 0.25), 0.0, 1.0);
-        double target = total * fade + softF;
+        // Stability damper (in the constant force, so Pit House game-damping % doesn't dilute it).
+        // force-to-the-right = -k * wheel velocity; DI output = force-to-the-right * dirSign.
+        double stabF = 0;
+        if (s.dirSign != 0) {
+            double lowW = 1.0 - Clamp(speed / 8.0, 0.0, 1.0);            // 1 parked -> 0 by ~30 km/h
+            double hiW = Clamp((speed - 15.0) / 35.0, 0.0, 1.0);         // 0 below ~55 km/h -> 1 by ~180 km/h
+            double k = 0.004 * (s.lowSpeedDamping * lowW + s.hsDamping * hiW); // output per deg/s
+            stabF = Clamp(-k * velF * s.dirSign, -0.3, 0.3) * fade;
+        }
+
+        double target = total * fade + softF + stabF;
 
         if (pulse_) { pulse_ = false; pulseTicks = 300; }
         if (pulseTicks > 0) { --pulseTicks; target = 0.15; }  // positive = should turn wheel RIGHT
@@ -224,8 +251,14 @@ void Engine::Run() {
             }
         }
 
+        // Soft limiter: linear up to 70% of the limit, then compressed (tanh) so the force keeps
+        // building instead of going flat. "Clipping" = demand beyond the limit itself.
         double lim = Clamp((double)s.masterLimit, 0.0, 1.0);
         bool clipped = fabs(target) >= lim;
+        {
+            double knee = 0.7 * lim, room = lim - knee, a = fabs(target);
+            if (a > knee && room > 1e-6) target = (target < 0 ? -1 : 1) * (knee + room * tanh((a - knee) / room));
+        }
         target = Clamp(target, -lim, lim);
         out += Clamp(target - out, -0.05, 0.05); // slew limit: full scale in 20 ms
         wheel.SetForce((float)out);
@@ -235,6 +268,30 @@ void Engine::Run() {
         double damp = s.damperGain * std::max((double)s.minimumDamper, s.dynamicDamping * lowSpeed);
         damp *= fade;
         wheel.SetDamper((float)damp);
+
+        // ---- recorder ----
+        double req = recordReq_.exchange(0);
+        if (req > 0 && !rec) {
+            wchar_t path[MAX_PATH]; GetModuleFileNameW(nullptr, path, MAX_PATH);
+            std::wstring dir(path); dir = dir.substr(0, dir.find_last_of(L"\\/") + 1) + L"logs";
+            CreateDirectoryW(dir.c_str(), nullptr);
+            SYSTEMTIME tm; GetLocalTime(&tm);
+            wchar_t name[64];
+            swprintf(name, 64, L"\\ffb_%04d%02d%02d_%02d%02d%02d.csv", tm.wYear, tm.wMonth, tm.wDay, tm.wHour, tm.wMinute, tm.wSecond);
+            std::wstring file = dir + name;
+            if (_wfopen_s(&rec, file.c_str(), L"w") == 0 && rec) {
+                fprintf(rec, "t,frame,speed_kmh,steer_deg,steer_vel_dps,shaft_nm,base_norm,road,slip,output,damper,soft_lock,stab\n");
+                recLeft = req; recT = 0;
+                std::lock_guard<std::mutex> g(stm_); lastLog_ = file;
+            } else rec = nullptr;
+        }
+        if (rec) {
+            fprintf(rec, "%.4f,%llu,%.1f,%.2f,%.1f,%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+                recT, (unsigned long long)t.frame, speed * 3.6, deg, velF, t.shaftTorqueNm, baseNorm, road, slip, out, damp, softF, stabF);
+            recT += dt; recLeft -= dt;
+            if (recLeft <= 0) { fclose(rec); rec = nullptr; recLeft = 0; }
+        }
+        recordLeft_ = recLeft;
 
         // ---- stats ----
         ++tickCount; if (clipped && active) ++clipCount;
@@ -254,6 +311,7 @@ void Engine::Run() {
             st_.dataAgeMs = (float)std::min(age * 1000.0, 99999.0);
         }
     }
+    if (rec) fclose(rec);
     wheel.StopAll(); wheel.Close(); vjoy.Close();
     if (timer) CloseHandle(timer);
     timeEndPeriod(1);

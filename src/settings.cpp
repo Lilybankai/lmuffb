@@ -39,6 +39,11 @@ bool LoadSettings(Settings& s) {
     s.audio          = RdF(f, L"audio", s.audio);
     s.refTorqueNm    = RdF(f, L"refTorqueNm", s.refTorqueNm);
     s.smoothingMs    = RdF(f, L"smoothingMs", s.smoothingMs);
+    s.centerBoost    = RdF(f, L"centerBoost", s.centerBoost);
+    s.prediction     = RdF(f, L"prediction", s.prediction);
+    s.hsDamping      = RdF(f, L"hsDamping", s.hsDamping);
+    s.lowSpeedDamping= RdF(f, L"lowSpeedDamping", s.lowSpeedDamping);
+    s.parkingForce   = RdF(f, L"parkingForce", s.parkingForce);
     s.useGameFfb     = RdF(f, L"useGameFfb", s.useGameFfb ? 1.f : 0.f) > 0.5f;
     s.invert         = RdF(f, L"invert", s.invert ? 1.f : 0.f) > 0.5f;
     s.masterLimit    = RdF(f, L"masterLimit", s.masterLimit);
@@ -70,6 +75,11 @@ void SaveSettings(const Settings& s) {
     WrF(f, L"audio", s.audio);
     WrF(f, L"refTorqueNm", s.refTorqueNm);
     WrF(f, L"smoothingMs", s.smoothingMs);
+    WrF(f, L"centerBoost", s.centerBoost);
+    WrF(f, L"prediction", s.prediction);
+    WrF(f, L"hsDamping", s.hsDamping);
+    WrF(f, L"lowSpeedDamping", s.lowSpeedDamping);
+    WrF(f, L"parkingForce", s.parkingForce);
     WrF(f, L"useGameFfb", s.useGameFfb ? 1.f : 0.f);
     WrF(f, L"invert", s.invert ? 1.f : 0.f);
     WrF(f, L"masterLimit", s.masterLimit);
