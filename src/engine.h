@@ -1,0 +1,54 @@
+#pragma once
+#include <atomic>
+#include <mutex>
+#include <string>
+#include <thread>
+#include "settings.h"
+#include "telemetry.h"
+#include "wheel.h"
+#include "vjoy.h"
+
+struct EngineStatus {
+    bool   wheelOpen = false;
+    bool   vjoyOpen = false;
+    bool   active = false;      // forces currently being sent (on track, fresh data)
+    float  output = 0;          // final -1..1 sent to wheel
+    float  baseNorm = 0;        // base torque after /refTorque (before gain)
+    float  baseNm = 0;          // raw source torque
+    float  clipPct = 0;         // % of last second at the limit
+    float  damper = 0;          // damper coefficient 0..1
+    float  road = 0, curb = 0, slip = 0, abs = 0, audio = 0;
+    float  loopHz = 0;
+    float  dataAgeMs = 0;
+    float  steerDeg = 0;        // physical wheel angle (deg, + = right)
+    float  rotation = 0;        // active lock-to-lock rotation
+    float  softLock = 0;        // bump-stop force
+    int    vehClass = 255;
+    std::wstring wheelName, vjoyStatus, reason;
+};
+
+class Engine {
+public:
+    void Start(HWND hwnd, Telemetry* tel);
+    void Stop();
+    void SetSettings(const Settings& s);
+    Settings GetSettings();
+    EngineStatus Status();
+    void SetEnabled(bool e) { enabled_ = e; }
+    bool Enabled() const { return enabled_; }
+    void TestPulse() { pulse_ = true; }
+    void Reconnect() { reconnect_ = true; }
+    void Calibrate() { calib_ = true; }
+    // Result of the last calibration: +1 / -1 = success, 99 = failed (wheel didn't move), 0 = none pending.
+    int TakeCalibResult() { return calibResult_.exchange(0); }
+private:
+    void Run();
+    HWND hwnd_ = nullptr;
+    Telemetry* tel_ = nullptr;
+    std::thread th_;
+    std::atomic<bool> run_{false}, enabled_{true}, pulse_{false}, reconnect_{true}, calib_{false};
+    std::atomic<int> calibResult_{0};
+    std::mutex sm_, stm_;
+    Settings set_;
+    EngineStatus st_;
+};

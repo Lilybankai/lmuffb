@@ -1,0 +1,277 @@
+#include <windows.h>
+#include <commctrl.h>
+#include <string>
+#include <vector>
+#include <cstdio>
+#include "settings.h"
+#include "telemetry.h"
+#include "engine.h"
+
+#pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+
+enum { ID_TIMER = 1, ID_SAVE = 100, ID_RESET, ID_PULSE, ID_RECONNECT, ID_ENABLE, ID_INVERT, ID_GAMEFFB, ID_VJOY, ID_MATCH, ID_AUTOROT, ID_CALIB, ID_SLIDER0 = 200 };
+
+struct SliderDef { const wchar_t* label; float Settings::* field; float lo, hi, step; const wchar_t* fmt; float disp; };
+static const SliderDef kSliders[] = {
+    // --- AC EVO: Controls ---
+    { L"FFB Gain",              &Settings::ffbGain,        0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
+    { L"Dynamic Damping",       &Settings::dynamicDamping, 0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
+    { L"Minimum Damper",        &Settings::minimumDamper,  0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
+    { L"Damper Gain",           &Settings::damperGain,     0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
+    // --- AC EVO: FFB Enhancements ---
+    { L"Curbs Effects",         &Settings::curbs,          0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
+    { L"Road Effects",          &Settings::road,           0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
+    { L"Tyre Slips Effects",    &Settings::slips,          0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
+    { L"ABS Effects",           &Settings::abs,            0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
+    { L"Audio-based FFB",       &Settings::audio,          0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
+    // --- LMU bridge ---
+    { L"LMU torque reference",  &Settings::refTorqueNm,    3.f, 60.f, 0.5f,  L"%.1f Nm", 1.f },
+    { L"Extra smoothing",       &Settings::smoothingMs,    0.f, 30.f, 0.5f,  L"%.1f ms", 1.f },
+    { L"Output limit (safety)", &Settings::masterLimit,    0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
+    // --- Rotation per car class ---
+    { L"Pit House rotation",    &Settings::baseRotation, 180.f, 1080.f, 10.f, L"%.0f deg", 1.f },
+    { L"GT3 / GTE rotation",    &Settings::rotGT,        180.f, 1080.f, 10.f, L"%.0f deg", 1.f },
+    { L"Hypercar / LMP rotation", &Settings::rotProto,   180.f, 1080.f, 10.f, L"%.0f deg", 1.f },
+    { L"Bump stop strength",    &Settings::softLock,       0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
+};
+static const int kNum = sizeof(kSliders) / sizeof(kSliders[0]);
+
+static Settings g_set;
+static Telemetry g_tel;
+static Engine g_eng;
+static HWND g_tb[kNum], g_val[kNum], g_status, g_match, g_chk[5];
+static HFONT g_font, g_mono, g_bold;
+static std::wstring g_calibMsg;
+
+static const wchar_t* ClassName(int c) {
+    switch (c) {
+    case 0: return L"Hypercar"; case 2: return L"LMP2 (ELMS)"; case 3: return L"LMP2"; case 4: return L"LMP3";
+    case 5: return L"GTE"; case 6: return L"GT3"; case 8: return L"Pace car"; default: return L"unknown";
+    }
+}
+
+static int ToPos(const SliderDef& d, float v) { return (int)((v - d.lo) / d.step + 0.5f); }
+static float FromPos(const SliderDef& d, int p) { return d.lo + p * d.step; }
+
+static void ShowValue(int i) {
+    wchar_t b[32];
+    swprintf(b, 32, kSliders[i].fmt, g_set.*(kSliders[i].field) * kSliders[i].disp);
+    SetWindowTextW(g_val[i], b);
+}
+
+static void SyncControls() {
+    for (int i = 0; i < kNum; ++i) {
+        SendMessageW(g_tb[i], TBM_SETPOS, TRUE, ToPos(kSliders[i], g_set.*(kSliders[i].field)));
+        ShowValue(i);
+    }
+    SendMessageW(g_chk[1], BM_SETCHECK, g_set.invert ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(g_chk[2], BM_SETCHECK, g_set.useGameFfb ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(g_chk[3], BM_SETCHECK, g_set.vjoyPassthrough ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(g_chk[4], BM_SETCHECK, g_set.autoRotation ? BST_CHECKED : BST_UNCHECKED, 0);
+    SetWindowTextW(g_match, g_set.deviceMatch.c_str());
+}
+
+static HWND Mk(HWND p, const wchar_t* cls, const wchar_t* txt, DWORD style, int x, int y, int w, int h, int id, HFONT f) {
+    HWND c = CreateWindowExW(0, cls, txt, WS_CHILD | WS_VISIBLE | style, x, y, w, h, p, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(c, WM_SETFONT, (WPARAM)f, TRUE);
+    return c;
+}
+
+static std::wstring Bar(float v) {
+    const int half = 20;
+    int n = (int)(fabsf(v) * half + 0.5f); if (n > half) n = half;
+    std::wstring s(half * 2 + 1, L' ');
+    s[half] = L'|';
+    for (int i = 1; i <= n; ++i) s[v < 0 ? half - i : half + i] = L'#';
+    return L"[" + s + L"]";
+}
+
+static void UpdateStatus() {
+    TelemSnap t = g_tel.Get();
+    EngineStatus e = g_eng.Status();
+    wchar_t b[2048];
+    swprintf(b, 2048,
+        L"LMU shared memory : %s\r\n"
+        L"Telemetry rate    : %.0f Hz   (game FFB value %.0f Hz)\r\n"
+        L"In car            : %s   (LMU location %d, data age %.0f ms)\r\n"
+        L"FFB STATE         : %s\r\n"
+        L"Car               : %S\r\n"
+        L"Speed             : %.0f km/h   Gear %d   RPM %.0f\r\n"
+        L"Car steering range: %.0f deg\r\n"
+        L"\r\n"
+        L"Car class         : %s  ->  rotation %.0f deg\r\n"
+        L"Wheel angle       : %+6.1f deg   bump stop %+.2f\r\n"
+        L"Force direction   : %s\r\n"
+        L"\r\n"
+        L"Wheel             : %s\r\n"
+        L"vJoy              : %s\r\n"
+        L"FFB loop          : %.0f Hz   %s\r\n"
+        L"\r\n"
+        L"Shaft torque      : %+7.2f Nm  (game FFB %+.3f)\r\n"
+        L"Base (pre-gain)   : %+6.3f %s\r\n"
+        L"Road  %+.3f  Curb %+.3f  Slip %+.3f\r\n"
+        L"ABS   %+.3f  Audio %+.3f\r\n"
+        L"Damper coef       : %.3f\r\n"
+        L"\r\n"
+        L"OUTPUT            : %+6.3f\r\n%s\r\n"
+        L"Clipping          : %.1f%%  %s",
+        g_tel.Connected() ? L"connected" : L"waiting for Le Mans Ultimate...",
+        g_tel.TelemHz(), g_tel.FfbHz(),
+        t.onTrack ? L"yes" : L"no", t.optionsLocation, e.dataAgeMs,
+        e.reason.c_str(),
+        t.car[0] ? t.car : "-",
+        t.speedMs * 3.6, t.gear, t.rpm,
+        t.physSteerRangeDeg,
+        ClassName(e.vehClass), e.rotation,
+        e.steerDeg, e.softLock,
+        g_calibMsg.empty() ? (g_set.dirSign == 0 ? L"NOT CALIBRATED - click 'Calibrate direction'" : L"calibrated") : g_calibMsg.c_str(),
+        e.wheelName.c_str(), e.vjoyStatus.c_str(),
+        e.loopHz, !g_eng.Enabled() ? L"(DISABLED)" : (e.active ? L"(ACTIVE)" : L"(idle - forces off)"),
+        t.shaftTorqueNm, t.gameFfbTorque,
+        e.baseNorm, fabsf(e.baseNorm) > 1.f ? L"<- above reference, raise torque ref" : L"",
+        e.road, e.curb, e.slip, e.abs, e.audio,
+        e.damper,
+        e.output, Bar(e.output).c_str(),
+        e.clipPct, e.clipPct > 5.f ? L"<- too high: lower gain or raise torque ref" : L"");
+    SetWindowTextW(g_status, b);
+}
+
+static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_CREATE: {
+        g_font = CreateFontW(-14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+        g_bold = CreateFontW(-15, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+        g_mono = CreateFontW(-13, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
+        int y = 10;
+        const wchar_t* headers[] = { L"AC EVO  -  Controls", L"AC EVO  -  FFB Enhancements", L"LMU bridge", L"Rotation per car class" };
+        int hdrAt[] = { 0, 4, 9, 12 };
+        int hi = 0;
+        for (int i = 0; i < kNum; ++i) {
+            if (hi < 4 && hdrAt[hi] == i) { Mk(h, L"STATIC", headers[hi], 0, 14, y + 4, 400, 20, -1, g_bold); y += 28; ++hi; }
+            const auto& d = kSliders[i];
+            Mk(h, L"STATIC", d.label, SS_RIGHT, 10, y + 4, 160, 20, -1, g_font);
+            g_tb[i] = Mk(h, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS, 175, y, 250, 28, ID_SLIDER0 + i, g_font);
+            SendMessageW(g_tb[i], TBM_SETRANGE, TRUE, MAKELPARAM(0, ToPos(d, d.hi)));
+            g_val[i] = Mk(h, L"STATIC", L"", 0, 430, y + 4, 80, 20, -1, g_font);
+            y += 32;
+        }
+        y += 6;
+        g_chk[0] = Mk(h, L"BUTTON", L"FFB enabled", BS_AUTOCHECKBOX, 20, y, 130, 22, ID_ENABLE, g_font);
+        g_chk[1] = Mk(h, L"BUTTON", L"Invert force", BS_AUTOCHECKBOX, 160, y, 120, 22, ID_INVERT, g_font);
+        g_chk[3] = Mk(h, L"BUTTON", L"vJoy steering passthrough", BS_AUTOCHECKBOX, 290, y, 220, 22, ID_VJOY, g_font);
+        y += 26;
+        g_chk[4] = Mk(h, L"BUTTON", L"Auto rotation per car class", BS_AUTOCHECKBOX, 20, y, 230, 22, ID_AUTOROT, g_font);
+        Mk(h, L"BUTTON", L"Calibrate direction", BS_PUSHBUTTON, 290, y - 3, 180, 27, ID_CALIB, g_font);
+        y += 30;
+        g_chk[2] = Mk(h, L"BUTTON", L"Use LMU's own FFB value as base (instead of shaft torque)", BS_AUTOCHECKBOX, 20, y, 480, 22, ID_GAMEFFB, g_font);
+        y += 30;
+        Mk(h, L"STATIC", L"Wheel name contains:", 0, 20, y + 3, 150, 20, -1, g_font);
+        g_match = Mk(h, L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 175, y, 140, 24, ID_MATCH, g_font);
+        Mk(h, L"BUTTON", L"Reconnect devices", BS_PUSHBUTTON, 325, y - 1, 160, 27, ID_RECONNECT, g_font);
+        y += 36;
+        Mk(h, L"BUTTON", L"Save", BS_PUSHBUTTON, 20, y, 100, 30, ID_SAVE, g_font);
+        Mk(h, L"BUTTON", L"Reset to my AC EVO", BS_PUSHBUTTON, 130, y, 170, 30, ID_RESET, g_font);
+        Mk(h, L"BUTTON", L"Test pulse (should turn RIGHT)", BS_PUSHBUTTON, 310, y, 200, 30, ID_PULSE, g_font);
+
+        g_status = Mk(h, L"STATIC", L"", SS_LEFT, 540, 14, 560, 680, -1, g_mono);
+        SendMessageW(g_chk[0], BM_SETCHECK, BST_CHECKED, 0);
+        SyncControls();
+        g_tel.Start();
+        g_eng.SetSettings(g_set);
+        g_eng.Start(h, &g_tel);
+        SetTimer(h, ID_TIMER, 50, nullptr);
+        return 0;
+    }
+    case WM_HSCROLL: {
+        int id = GetDlgCtrlID((HWND)l) - ID_SLIDER0;
+        if (id >= 0 && id < kNum) {
+            int p = (int)SendMessageW((HWND)l, TBM_GETPOS, 0, 0);
+            g_set.*(kSliders[id].field) = FromPos(kSliders[id], p);
+            ShowValue(id);
+            g_eng.SetSettings(g_set);
+        }
+        return 0;
+    }
+    case WM_COMMAND: {
+        int id = LOWORD(w);
+        auto checked = [&](int i) { return SendMessageW(g_chk[i], BM_GETCHECK, 0, 0) == BST_CHECKED; };
+        switch (id) {
+        case ID_ENABLE:  g_eng.SetEnabled(checked(0)); break;
+        case ID_INVERT:  g_set.invert = checked(1); g_eng.SetSettings(g_set); break;
+        case ID_GAMEFFB: g_set.useGameFfb = checked(2); g_eng.SetSettings(g_set); break;
+        case ID_VJOY:    g_set.vjoyPassthrough = checked(3); g_eng.SetSettings(g_set); break;
+        case ID_AUTOROT: g_set.autoRotation = checked(4); g_eng.SetSettings(g_set); break;
+        case ID_CALIB:   g_calibMsg = L"calibrating... hands OFF the wheel"; g_eng.Calibrate(); break;
+        case ID_MATCH:
+            if (HIWORD(w) == EN_KILLFOCUS) {
+                wchar_t b[128]; GetWindowTextW(g_match, b, 128);
+                g_set.deviceMatch = b; g_eng.SetSettings(g_set);
+            }
+            break;
+        case ID_RECONNECT: g_eng.Reconnect(); break;
+        case ID_PULSE: g_eng.TestPulse(); break;
+        case ID_SAVE: SaveSettings(g_set); MessageBeep(MB_OK); break;
+        case ID_RESET: {
+            Settings d; // AC EVO values, keep bridge/device choices
+            d.refTorqueNm = g_set.refTorqueNm; d.smoothingMs = g_set.smoothingMs; d.invert = g_set.invert;
+            d.useGameFfb = g_set.useGameFfb; d.masterLimit = g_set.masterLimit; d.vjoyPassthrough = g_set.vjoyPassthrough;
+            d.vjoyId = g_set.vjoyId; d.deviceMatch = g_set.deviceMatch;
+            d.autoRotation = g_set.autoRotation; d.baseRotation = g_set.baseRotation; d.rotGT = g_set.rotGT;
+            d.rotProto = g_set.rotProto; d.softLock = g_set.softLock; d.dirSign = g_set.dirSign;
+            g_set = d; SyncControls(); g_eng.SetSettings(g_set);
+            break;
+        }
+        }
+        return 0;
+    }
+    case WM_TIMER: {
+        int r = g_eng.TakeCalibResult();
+        if (r == 1 || r == -1) {
+            g_set.dirSign = r; g_eng.SetSettings(g_set); SaveSettings(g_set);
+            g_calibMsg = L"calibrated and saved";
+        } else if (r == 99) {
+            g_calibMsg = L"FAILED - wheel didn't move. Hands off and retry";
+        }
+        UpdateStatus();
+        return 0;
+    }
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = (HDC)w; SetBkMode(dc, TRANSPARENT);
+        return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
+    }
+    case WM_DESTROY:
+        KillTimer(h, ID_TIMER);
+        g_eng.Stop();   // zeroes and releases the wheel
+        g_tel.Stop();
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
+    HANDLE single = CreateMutexW(nullptr, TRUE, L"MyFFB_SingleInstance");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        MessageBoxW(nullptr, L"MyFFB is already running.", L"MyFFB", MB_ICONINFORMATION);
+        return 0;
+    }
+    INITCOMMONCONTROLSEX ic{ sizeof(ic), ICC_BAR_CLASSES };
+    InitCommonControlsEx(&ic);
+    LoadSettings(g_set);
+
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = WndProc; wc.hInstance = hi; wc.lpszClassName = L"MyFFB";
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
+    wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+    RegisterClassW(&wc);
+    HWND h = CreateWindowExW(0, L"MyFFB", L"MyFFB  -  AC EVO feel for Le Mans Ultimate",
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT, 1120, 880, nullptr, nullptr, hi, nullptr);
+    ShowWindow(h, show);
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0)) {
+        if (!IsDialogMessageW(h, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    }
+    if (single) CloseHandle(single);
+    return 0;
+}

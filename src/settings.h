@@ -1,0 +1,43 @@
+#pragma once
+#include <string>
+
+// All values the user can tune. Percent sliders are stored as 0..1 (or 0..2 where noted).
+// Defaults = Scot's AC EVO in-game FFB page (v0.9.1), read from
+// Saved Games\ACE\input_settings.inputsettings and confirmed against screenshots.
+struct Settings {
+    // ---- AC EVO "Controls" FFB page ----
+    float ffbGain        = 0.40f;  // FFB Gain 40%
+    float dynamicDamping = 0.99f;  // Dynamic Damping 99%
+    float minimumDamper  = 0.16f;  // Minimum Damper 16%
+    float damperGain     = 0.17f;  // Damper Gain 17%
+    float steeringLock   = 1080.f; // Steering Lock 1080 deg (informational for vJoy mapping)
+
+    // ---- AC EVO "FFB Enhancements" page ----
+    float curbs  = 1.00f;  // Curbs Effects 100%
+    float road   = 0.50f;  // Road Effects 50%
+    float slips  = 0.97f;  // Tyre Slips Effects 97%
+    float abs    = 1.00f;  // ABS Effects 100%
+    float audio  = 0.54f;  // Audio-based FFB Effects 54%
+
+    // ---- LMU bridge (not AC EVO settings, these adapt LMU's signal) ----
+    float refTorqueNm   = 20.f;  // LMU steering shaft torque that maps to 100% signal before gain
+    float smoothingMs   = 0.f;   // extra low-pass on the base torque (0 = off)
+    bool  useGameFfb    = false; // base signal: false = mSteeringShaftTorque, true = generic.FFBTorque
+    bool  invert        = false; // flip force direction
+    float masterLimit   = 1.00f; // hard cap on output (safety)
+    bool  vjoyPassthrough = true;
+
+    // ---- Rotation per car class (software lock; R9 stays at baseRotation in Pit House) ----
+    bool  autoRotation  = true;
+    float baseRotation  = 720.f; // must equal Pit House max steering angle + game steering angle
+    float rotGT         = 400.f; // GT3 / GTE
+    float rotProto      = 360.f; // Hypercar / LMP2 / LMP3
+    float softLock      = 1.0f;  // bump-stop strength
+    int   dirSign       = 0;     // +1: positive DI force turns wheel right, -1: left, 0: not calibrated
+    int   vjoyId        = 1;
+    std::wstring deviceMatch = L"MOZA";
+};
+
+std::wstring SettingsPath();             // myffb.ini next to the exe
+bool LoadSettings(Settings& s);          // false if no file yet (defaults kept)
+void SaveSettings(const Settings& s);

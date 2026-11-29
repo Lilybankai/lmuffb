@@ -1,0 +1,260 @@
+#include "engine.h"
+#include <algorithm>
+#include <cmath>
+#include <mmsystem.h>
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+static const double PI = 3.14159265358979323846;
+static int64_t Qpc() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+static double QpcFreq() { static double f = [] { LARGE_INTEGER x; QueryPerformanceFrequency(&x); return (double)x.QuadPart; }(); return f; }
+template <class T> static T Clamp(T v, T lo, T hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+void Engine::Start(HWND hwnd, Telemetry* tel) {
+    hwnd_ = hwnd; tel_ = tel;
+    run_ = true;
+    th_ = std::thread(&Engine::Run, this);
+}
+void Engine::Stop() { run_ = false; if (th_.joinable()) th_.join(); }
+void Engine::SetSettings(const Settings& s) { std::lock_guard<std::mutex> g(sm_); set_ = s; }
+Settings Engine::GetSettings() { std::lock_guard<std::mutex> g(sm_); return set_; }
+EngineStatus Engine::Status() { std::lock_guard<std::mutex> g(stm_); return st_; }
+
+// ---------------------------------------------------------------------------
+// AC EVO-style FFB model on top of LMU telemetry.
+//
+//  output = Gain * ( base + road + curbs + slips + abs + audio )      (constant force)
+//  damper = DamperGain * max(MinimumDamper, DynamicDamping * lowSpeed(v)) (DI damper effect)
+//
+//  base  : LMU steering shaft torque (Nm) / reference torque, upsampled from the
+//          telemetry rate to 1 kHz by interpolating between the last two frames.
+//  road  : high-passed left/right difference in front tyre vertical deflection.
+//  curbs : extra road gain + synthesized rumble while a front tyre is on a rumble strip.
+//  slips : vibration that grows with front (and some rear) contact-patch slide speed.
+//  abs   : 16 Hz pulse while ABS is active.
+//  audio : engine-RPM vibration + a short kick on gear changes.
+//
+// The MOZA side (equalizer, speed damping, force curve, game FFB 40%) is applied by
+// Pit House when the "EVO TEST 1 SCOT" preset is loaded, exactly as in AC EVO.
+// ---------------------------------------------------------------------------
+void Engine::Run() {
+    timeBeginPeriod(1);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+
+    Wheel wheel; VJoy vjoy;
+    std::wstring openedMatch; int openedVjoy = -1; int64_t lastOpenTry = 0;
+
+    // Interpolation state
+    uint64_t lastFrame = 0; int64_t lastRecv = 0;
+    double prevBase = 0, curBase = 0, framePeriod = 0.01;
+    double smooth = 0;
+    // Effect state (updated per telemetry frame)
+    double hpL = 0, hpR = 0, lastVL = 0, lastVR = 0; bool haveLastV = false;
+    double roadTarget = 0, roadPrev = 0;
+    int lastGear = 0; double gearKick = 0;
+    // Oscillator phases
+    double phCurb = 0, phSlip = 0, phAbs = 0, phEng = 0;
+    double fade = 0, out = 0;
+    int pulseTicks = 0;
+    // Steering / soft lock / calibration
+    long lastX = 0; double lastDeg = 0, velF = 0;
+    int calibTicks = 0; long calibStartX = 0;
+    int64_t lastTick = Qpc();
+    int clipCount = 0, tickCount = 0; int64_t rateT0 = Qpc();
+    float clipPct = 0, loopHz = 0;
+
+    while (run_) {
+        if (timer) {
+            LARGE_INTEGER due; due.QuadPart = -10000; // 1 ms
+            SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
+            WaitForSingleObject(timer, 5);
+        } else Sleep(1);
+
+        Settings s = GetSettings();
+        int64_t tickNow = Qpc();
+        const double dt = Clamp((tickNow - lastTick) / QpcFreq(), 0.0005, 0.005);
+        lastTick = tickNow;
+
+        // ---- device management ----
+        {
+            bool force = reconnect_.exchange(false);
+            bool retryDue = (Qpc() - lastOpenTry) / QpcFreq() > 2.0;
+            int wantVjoy = s.vjoyPassthrough ? s.vjoyId : 0;
+            if (force || openedMatch != s.deviceMatch || (!wheel.IsOpen() && retryDue)) {
+                wheel.Close();
+                wheel.Open(hwnd_, s.deviceMatch);
+                openedMatch = s.deviceMatch; lastOpenTry = Qpc();
+            }
+            if (force || openedVjoy != wantVjoy || (wantVjoy && !vjoy.IsOpen() && retryDue)) {
+                vjoy.Close();
+                if (wantVjoy) vjoy.Open(wantVjoy);
+                openedVjoy = wantVjoy; lastOpenTry = Qpc();
+            }
+        }
+
+        // ---- telemetry ----
+        TelemSnap t = tel_->Get();
+
+        // ---- steering: physical wheel -> vJoy, scaled to the per-class rotation ----
+        long x;
+        bool haveX = wheel.IsOpen() && wheel.ReadSteering(x);
+        if (haveX) lastX = x;
+        double baseRot = std::max(90.0f, s.baseRotation);
+        double deg = lastX / 32768.0 * (baseRot / 2);
+        bool proto = t.vehClass == 0 || t.vehClass == 2 || t.vehClass == 3 || t.vehClass == 4;
+        double rot = s.autoRotation ? (proto ? s.rotProto : s.rotGT) : baseRot;
+        rot = Clamp(rot, 90.0, baseRot);
+        double halfRot = rot / 2;
+        if (haveX && vjoy.IsOpen()) {
+            double n = Clamp(deg / halfRot, -1.0, 1.0);
+            vjoy.SetSteering((long)(n * 32767));
+        }
+        velF += 0.2 * ((deg - lastDeg) / dt - velF);
+        lastDeg = deg;
+
+        // Software bump stop at the per-class lock (needs calibrated force direction).
+        double softF = 0;
+        if (s.autoRotation && s.dirSign != 0 && enabled_ && rot < baseRot - 1) {
+            double excess = fabs(deg) - halfRot;
+            if (excess > 0) {
+                double mag = Clamp(excess / 4.0, 0.0, 1.0) * s.softLock;      // full force 4 deg past lock
+                softF = (deg > 0 ? -1.0 : 1.0) * s.dirSign * mag;              // push back to centre
+                softF += -s.dirSign * Clamp(velF * 0.004, -0.5, 0.5) * s.softLock; // damp so it doesn't bounce
+            }
+        }
+        int64_t now = Qpc();
+        double age = t.valid ? (now - t.recvQpc) / QpcFreq() : 1e9;
+
+        if (t.frame != lastFrame) {
+            double per = lastRecv ? (t.recvQpc - lastRecv) / QpcFreq() : 0.01;
+            framePeriod = Clamp(per, 0.002, 0.1);
+            lastRecv = t.recvQpc; lastFrame = t.frame;
+            prevBase = curBase; curBase = t.shaftTorqueNm;
+
+            // Road: high-pass (~5 Hz) of each front tyre's vertical deflection, use L-R difference.
+            double vL = t.vertDefl[0], vR = t.vertDefl[1];
+            if (haveLastV) {
+                double rc = 1.0 / (2 * PI * 5.0), a = rc / (rc + framePeriod);
+                hpL = a * (hpL + vL - lastVL);
+                hpR = a * (hpR + vR - lastVR);
+            }
+            lastVL = vL; lastVR = vR; haveLastV = true;
+            roadPrev = roadTarget;
+            double diffMm = (hpL - hpR) * 1000.0;
+            roadTarget = Clamp(diffMm * 0.12, -0.35, 0.35);
+
+            if (t.gear != lastGear && lastGear != 0 && t.gear != 0) gearKick = 1.0;
+            lastGear = t.gear;
+        }
+        double alpha = Clamp(age / framePeriod, 0.0, 1.0);
+
+        // ---- base torque ----
+        double baseNm, baseNorm;
+        if (s.useGameFfb) { baseNm = t.gameFfbTorque; baseNorm = t.gameFfbTorque; }
+        else {
+            baseNm = prevBase + (curBase - prevBase) * alpha;
+            baseNorm = baseNm / std::max(1.0f, s.refTorqueNm);
+        }
+        if (s.smoothingMs > 0.5f) {
+            double a = dt / (s.smoothingMs / 1000.0 + dt);
+            smooth += a * (baseNorm - smooth);
+            baseNorm = smooth;
+        } else smooth = baseNorm;
+
+        // ---- effects ----
+        double speed = t.speedMs;
+        double road = s.road * (roadPrev + (roadTarget - roadPrev) * alpha);
+
+        bool onCurb = t.surface[0] == 5 || t.surface[1] == 5;
+        double curb = 0;
+        if (onCurb && speed > 1.0) {
+            double f = Clamp(speed * 1.6, 8.0, 40.0);
+            phCurb = fmod(phCurb + 2 * PI * f * dt, 2 * PI);
+            double sq = sin(phCurb) >= 0 ? 1.0 : -1.0;
+            curb = s.curbs * (0.06 * (0.6 * sq + 0.4 * sin(phCurb)) + 0.8 * road);
+        }
+
+        double slipF = 0, slipR = 0;
+        for (int w = 0; w < 2; ++w) slipF += sqrt(t.latPatchVel[w] * t.latPatchVel[w] + t.lonPatchVel[w] * t.lonPatchVel[w]) * 0.5;
+        for (int w = 2; w < 4; ++w) slipR += sqrt(t.latPatchVel[w] * t.latPatchVel[w] + t.lonPatchVel[w] * t.lonPatchVel[w]) * 0.5;
+        double slipAmt = speed > 2.0 ? Clamp((slipF - 0.8) / 5.0, 0.0, 1.0) + 0.6 * Clamp((slipR - 1.0) / 6.0, 0.0, 1.0) : 0.0;
+        phSlip = fmod(phSlip + 2 * PI * 45.0 * dt, 2 * PI);
+        double slip = s.slips * 0.05 * slipAmt * sin(phSlip);
+
+        double absFx = 0;
+        if (t.absActive) { phAbs = fmod(phAbs + 2 * PI * 16.0 * dt, 2 * PI); absFx = s.abs * 0.08 * sin(phAbs); }
+
+        double audio = 0;
+        if (t.rpm > 500) {
+            double f = Clamp(t.rpm / 60.0 * 2.0, 20.0, 120.0);
+            phEng = fmod(phEng + 2 * PI * f * dt, 2 * PI);
+            double load = t.maxRpm > 1000 ? Clamp(t.rpm / t.maxRpm, 0.0, 1.0) : 0.5;
+            audio = s.audio * 0.012 * (0.5 + 0.5 * load) * sin(phEng);
+        }
+        if (gearKick > 0) { audio += s.audio * 0.15 * gearKick; gearKick = std::max(0.0, gearKick - dt / 0.04); }
+
+        double total = s.ffbGain * (baseNorm + road + curb + slip + absFx + audio);
+        if (s.invert) total = -total;
+
+        // ---- gating / safety ----
+        bool active = enabled_ && wheel.IsOpen() && t.valid && t.onTrack && age < 0.15;
+        const wchar_t* reason =
+            !enabled_ ? L"'FFB enabled' is unticked" :
+            !wheel.IsOpen() ? L"wheel not opened" :
+            !t.valid ? L"no telemetry from LMU yet" :
+            !t.onTrack ? L"not in a car" :
+            age >= 0.15 ? L"telemetry not updating (paused / menu?)" : L"sending forces";
+        fade = Clamp(fade + (active ? dt / 0.5 : -dt / 0.25), 0.0, 1.0);
+        double target = total * fade + softF;
+
+        if (pulse_) { pulse_ = false; pulseTicks = 300; }
+        if (pulseTicks > 0) { --pulseTicks; target = 0.15; }  // positive = should turn wheel RIGHT
+
+        // Direction calibration: push +0.12 for ~0.4 s and see which way the wheel moves.
+        if (calib_ && wheel.IsOpen()) { calib_ = false; calibTicks = (int)(0.4 / dt); calibStartX = lastX; }
+        if (calibTicks > 0) {
+            target = 0.12;
+            if (--calibTicks == 0) {
+                long delta = lastX - calibStartX;
+                calibResult_ = std::abs(delta) < 150 ? 99 : (delta > 0 ? 1 : -1);
+            }
+        }
+
+        double lim = Clamp((double)s.masterLimit, 0.0, 1.0);
+        bool clipped = fabs(target) >= lim;
+        target = Clamp(target, -lim, lim);
+        out += Clamp(target - out, -0.05, 0.05); // slew limit: full scale in 20 ms
+        wheel.SetForce((float)out);
+
+        // Damper: AC EVO "Dynamic damping" (low speed weighted) with a minimum floor.
+        double lowSpeed = 1.0 / (1.0 + speed / 10.0);
+        double damp = s.damperGain * std::max((double)s.minimumDamper, s.dynamicDamping * lowSpeed);
+        damp *= fade;
+        wheel.SetDamper((float)damp);
+
+        // ---- stats ----
+        ++tickCount; if (clipped && active) ++clipCount;
+        double el = (now - rateT0) / QpcFreq();
+        if (el >= 1.0) { loopHz = (float)(tickCount / el); clipPct = 100.f * clipCount / std::max(1, tickCount); tickCount = clipCount = 0; rateT0 = now; }
+
+        {
+            std::lock_guard<std::mutex> g(stm_);
+            st_.wheelOpen = wheel.IsOpen(); st_.vjoyOpen = vjoy.IsOpen(); st_.active = active;
+            st_.output = (float)out; st_.baseNorm = (float)baseNorm; st_.baseNm = (float)baseNm;
+            st_.clipPct = clipPct; st_.damper = (float)damp; st_.loopHz = loopHz;
+            st_.road = (float)road; st_.curb = (float)curb; st_.slip = (float)slip; st_.abs = (float)absFx; st_.audio = (float)audio;
+            st_.wheelName = wheel.IsOpen() ? wheel.Name() : L"(no FFB wheel matching '" + s.deviceMatch + L"')";
+            st_.vjoyStatus = s.vjoyPassthrough ? vjoy.Status() : L"passthrough off";
+            st_.reason = reason;
+            st_.steerDeg = (float)deg; st_.rotation = (float)rot; st_.softLock = (float)softF; st_.vehClass = t.vehClass;
+            st_.dataAgeMs = (float)std::min(age * 1000.0, 99999.0);
+        }
+    }
+    wheel.StopAll(); wheel.Close(); vjoy.Close();
+    if (timer) CloseHandle(timer);
+    timeEndPeriod(1);
+}

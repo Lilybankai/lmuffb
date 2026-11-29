@@ -1,0 +1,10 @@
+# build output
+build/
+*.obj
+*.exe
+*.pdb
+*.ilk
+# LMU SDK headers are not redistributable - never commit them
+SharedMemoryInterface.hpp
+InternalsPlugin.hpp
+PluginObjects.hpp
