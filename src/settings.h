@@ -2,25 +2,25 @@
 #include <string>
 
 // All values the user can tune. Percent sliders are stored as 0..1 (or 0..2 where noted).
-// Defaults = Scot's AC EVO in-game FFB page (v0.9.1), read from
+// Defaults = tuned baseline v2 (2026-11-30), derived from the AC EVO in-game FFB page (v0.9.1), read from
 // Saved Games\ACE\input_settings.inputsettings and confirmed against screenshots.
 struct Settings {
     // ---- AC EVO "Controls" FFB page ----
-    float ffbGain        = 0.40f;  // FFB Gain 40%
-    float dynamicDamping = 0.99f;  // Dynamic Damping 99%
-    float minimumDamper  = 0.16f;  // Minimum Damper 16%
-    float damperGain     = 0.17f;  // Damper Gain 17%
+    float ffbGain        = 0.42f;  // tuned (AC EVO: 40%)
+    float dynamicDamping = 0.19f;  // tuned (AC EVO: 99%)
+    float minimumDamper  = 0.17f;  // tuned (AC EVO: 16%)
+    float damperGain     = 0.03f;  // tuned (AC EVO: 17%)
     float steeringLock   = 1080.f; // Steering Lock 1080 deg (informational for vJoy mapping)
 
     // ---- AC EVO "FFB Enhancements" page ----
     float curbs  = 1.00f;  // Curbs Effects 100%
-    float road   = 0.50f;  // Road Effects 50%
-    float slips  = 0.97f;  // Tyre Slips Effects 97%
+    float road   = 1.30f;  // tuned (AC EVO: 50%)
+    float slips  = 1.58f;  // tuned (AC EVO: 97%)
     float abs    = 1.00f;  // ABS Effects 100%
-    float audio  = 0.54f;  // Audio-based FFB Effects 54%
+    float audio  = 0.80f;  // tuned (AC EVO: 54%)
 
     // ---- LMU bridge (not AC EVO settings, these adapt LMU's signal) ----
-    float refTorqueNm   = 20.f;  // LMU steering shaft torque that maps to 100% signal before gain
+    float refTorqueNm   = 40.f;  // LMU steering shaft torque that maps to 100% signal before gain
     float smoothingMs   = 0.f;   // extra low-pass on the base torque (0 = off)
     float centerBoost   = 0.06f; // lifts small forces near centre (fills the dead spot)
     float prediction    = 0.0f;  // 0 = interpolate (1 telemetry frame of lag), 1 = extrapolate (no lag)
@@ -31,7 +31,7 @@ struct Settings {
     float hsDamping     = 0.15f;   // fades in from ~55 to ~180 km/h
     float parkingForce  = 0.5f;    // scales LMU torque below ~20 km/h (LMU's parked tyres are very stiff)
     bool  useGameFfb    = false; // base signal: false = mSteeringShaftTorque, true = generic.FFBTorque
-    bool  invert        = false; // flip force direction
+    bool  invert        = true;  // flip force direction (correct for MOZA R9 + LMU)
     float masterLimit   = 1.00f; // hard cap on output (safety)
     bool  vjoyPassthrough = true;
 
@@ -41,7 +41,7 @@ struct Settings {
     float rotGT         = 400.f; // GT3 / GTE
     float rotProto      = 360.f; // Hypercar / LMP2 / LMP3
     float softLock      = 1.0f;  // bump-stop strength
-    int   dirSign       = 0;     // +1: positive DI force turns wheel right, -1: left, 0: not calibrated
+    int   dirSign       = -1;    // +1: positive DI force turns wheel right, -1: left, 0: not calibrated
     int   vjoyId        = 1;
     std::wstring deviceMatch = L"MOZA";
 };

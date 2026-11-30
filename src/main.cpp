@@ -184,7 +184,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         Mk(h, L"BUTTON", L"Reconnect devices", BS_PUSHBUTTON, 325, y - 1, 160, 27, ID_RECONNECT, g_font);
         y += 36;
         Mk(h, L"BUTTON", L"Save", BS_PUSHBUTTON, 20, y, 100, 30, ID_SAVE, g_font);
-        Mk(h, L"BUTTON", L"Reset to my AC EVO", BS_PUSHBUTTON, 130, y, 170, 30, ID_RESET, g_font);
+        Mk(h, L"BUTTON", L"Reset to my default", BS_PUSHBUTTON, 130, y, 170, 30, ID_RESET, g_font);
         Mk(h, L"BUTTON", L"Test pulse (should turn RIGHT)", BS_PUSHBUTTON, 310, y, 200, 30, ID_PULSE, g_font);
         y += 38;
         Mk(h, L"BUTTON", L"Record 30 s (for tuning)", BS_PUSHBUTTON, 20, y, 200, 30, ID_RECORD, g_font);
@@ -229,7 +229,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case ID_PULSE: g_eng.TestPulse(); break;
         case ID_SAVE: SaveSettings(g_set); MessageBeep(MB_OK); break;
         case ID_RESET: {
-            Settings d; // AC EVO values, keep bridge/device choices
+            Settings d; // tuned defaults, keep bridge/device choices
             d.refTorqueNm = g_set.refTorqueNm; d.smoothingMs = g_set.smoothingMs; d.invert = g_set.invert;
             d.useGameFfb = g_set.useGameFfb; d.masterLimit = g_set.masterLimit; d.vjoyPassthrough = g_set.vjoyPassthrough;
             d.vjoyId = g_set.vjoyId; d.deviceMatch = g_set.deviceMatch;
