@@ -55,6 +55,12 @@ bool LoadSettings(Settings& s) {
     s.rotProto       = RdF(f, L"rotProto", s.rotProto);
     s.softLock       = RdF(f, L"softLock", s.softLock);
     s.dirSign        = (int)RdF(f, L"dirSign", (float)s.dirSign);
+    s.oversteerCue   = RdF(f, L"oversteerCue", s.oversteerCue);
+    s.understeer     = RdF(f, L"understeer", s.understeer);
+    s.lockups        = RdF(f, L"lockups", s.lockups);
+    s.wheelspin      = RdF(f, L"wheelspin", s.wheelspin);
+    s.surfaceFx      = RdF(f, L"surfaceFx", s.surfaceFx);
+    s.impacts        = RdF(f, L"impacts", s.impacts);
     wchar_t b[128];
     GetPrivateProfileStringW(SEC, L"deviceMatch", s.deviceMatch.c_str(), b, 128, f.c_str());
     s.deviceMatch = b;
@@ -91,5 +97,11 @@ void SaveSettings(const Settings& s) {
     WrF(f, L"rotProto", s.rotProto);
     WrF(f, L"softLock", s.softLock);
     WrF(f, L"dirSign", (float)s.dirSign);
+    WrF(f, L"oversteerCue", s.oversteerCue);
+    WrF(f, L"understeer", s.understeer);
+    WrF(f, L"lockups", s.lockups);
+    WrF(f, L"wheelspin", s.wheelspin);
+    WrF(f, L"surfaceFx", s.surfaceFx);
+    WrF(f, L"impacts", s.impacts);
     WritePrivateProfileStringW(SEC, L"deviceMatch", s.deviceMatch.c_str(), f.c_str());
 }

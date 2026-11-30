@@ -38,8 +38,16 @@ static const SliderDef kSliders[] = {
     { L"GT3 / GTE rotation",    &Settings::rotGT,        180.f, 1080.f, 10.f, L"%.0f deg", 1.f },
     { L"Hypercar / LMP rotation", &Settings::rotProto,   180.f, 1080.f, 10.f, L"%.0f deg", 1.f },
     { L"Bump stop strength",    &Settings::softLock,       0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
+    // --- Real-car feel (right column) ---
+    { L"Oversteer cue",         &Settings::oversteerCue,   0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
+    { L"Understeer drop-off",   &Settings::understeer,     0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
+    { L"Lock-ups",              &Settings::lockups,        0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
+    { L"Wheelspin",             &Settings::wheelspin,      0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
+    { L"Surface texture",       &Settings::surfaceFx,      0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
+    { L"Impacts",               &Settings::impacts,        0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
 };
 static const int kNum = sizeof(kSliders) / sizeof(kSliders[0]);
+static const int kRightCol = 21; // sliders from this index go in the right column
 
 static Settings g_set;
 static Telemetry g_tel;
@@ -100,6 +108,9 @@ static void UpdateStatus() {
     if (left > 0) swprintf(recBuf, 400, L"%.0f s left...", left);
     else if (!last.empty()) swprintf(recBuf, 400, L"saved %s", last.substr(last.find_last_of(L"\\") + 1).c_str());
     else swprintf(recBuf, 400, L"-");
+    wchar_t learnBuf[96];
+    if (e.rf.slipDirLearned) swprintf(learnBuf, 96, L"learned - oversteer cue active");
+    else swprintf(learnBuf, 96, L"learning %.0f%% (drive some corners)", e.rf.learnProgress * 100.f);
     wchar_t b[3072];
     swprintf(b, 3072,
         L"LMU shared memory : %s\r\n"
@@ -108,7 +119,6 @@ static void UpdateStatus() {
         L"FFB STATE         : %s\r\n"
         L"Car               : %S\r\n"
         L"Speed             : %.0f km/h   Gear %d   RPM %.0f\r\n"
-        L"Car steering range: %.0f deg\r\n"
         L"\r\n"
         L"Car class         : %s  ->  rotation %.0f deg\r\n"
         L"Wheel angle       : %+6.1f deg   bump stop %+.2f\r\n"
@@ -123,6 +133,9 @@ static void UpdateStatus() {
         L"Road  %+.3f  Curb %+.3f  Slip %+.3f\r\n"
         L"ABS   %+.3f  Audio %+.3f\r\n"
         L"Damper coef       : %.3f\r\n"
+        L"Surface %-8s  slip angle F %4.1f  R %4.1f deg\r\n"
+        L"Over %.2f Under %.2f Lock %.2f Spin %.2f Hit %+.2f\r\n"
+        L"Slide direction   : %s\r\n"
         L"\r\n"
         L"OUTPUT            : %+6.3f\r\n%s\r\n"
         L"Clipping          : %.1f%%  %s\r\n"
@@ -134,7 +147,6 @@ static void UpdateStatus() {
         e.reason.c_str(),
         t.car[0] ? t.car : "-",
         t.speedMs * 3.6, t.gear, t.rpm,
-        t.physSteerRangeDeg,
         ClassName(e.vehClass), e.rotation,
         e.steerDeg, e.softLock,
         g_calibMsg.empty() ? (g_set.dirSign == 0 ? L"NOT CALIBRATED - click 'Calibrate direction'" : L"calibrated") : g_calibMsg.c_str(),
@@ -144,6 +156,9 @@ static void UpdateStatus() {
         e.baseNorm, fabsf(e.baseNorm) > 1.f ? L"<- above reference, raise torque ref" : L"",
         e.road, e.curb, e.slip, e.abs, e.audio,
         e.damper,
+        e.rf.surfaceName, e.rf.frontSlipDeg, e.rf.rearSlipDeg,
+        e.rf.oversteer, e.rf.understeer, e.rf.lock, e.rf.spin, e.rf.impact,
+        learnBuf,
         e.output, Bar(e.output).c_str(),
         e.clipPct, e.clipPct > 5.f ? L"<- too high: lower gain or raise torque ref" : L"",
         recBuf);
@@ -160,15 +175,21 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         const wchar_t* headers[] = { L"AC EVO  -  Controls", L"AC EVO  -  FFB Enhancements", L"LMU bridge", L"Rotation per car class" };
         int hdrAt[] = { 0, 4, 9, 17 };
         int hi = 0;
+        int yLeft = 0, x0 = 0;
         for (int i = 0; i < kNum; ++i) {
+            if (i == kRightCol) {
+                yLeft = y; y = 600; x0 = 530;
+                Mk(h, L"STATIC", L"Real-car feel", 0, x0 + 14, y + 4, 400, 20, -1, g_bold); y += 28;
+            }
             if (hi < 4 && hdrAt[hi] == i) { Mk(h, L"STATIC", headers[hi], 0, 14, y + 4, 400, 20, -1, g_bold); y += 28; ++hi; }
             const auto& d = kSliders[i];
-            Mk(h, L"STATIC", d.label, SS_RIGHT, 10, y + 4, 160, 20, -1, g_font);
-            g_tb[i] = Mk(h, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS, 175, y, 250, 28, ID_SLIDER0 + i, g_font);
+            Mk(h, L"STATIC", d.label, SS_RIGHT, x0 + 10, y + 4, 160, 20, -1, g_font);
+            g_tb[i] = Mk(h, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS, x0 + 175, y, 250, 28, ID_SLIDER0 + i, g_font);
             SendMessageW(g_tb[i], TBM_SETRANGE, TRUE, MAKELPARAM(0, ToPos(d, d.hi)));
-            g_val[i] = Mk(h, L"STATIC", L"", 0, 430, y + 4, 80, 20, -1, g_font);
+            g_val[i] = Mk(h, L"STATIC", L"", 0, x0 + 430, y + 4, 80, 20, -1, g_font);
             y += 32;
         }
+        if (yLeft) y = yLeft;
         y += 6;
         g_chk[0] = Mk(h, L"BUTTON", L"FFB enabled", BS_AUTOCHECKBOX, 20, y, 130, 22, ID_ENABLE, g_font);
         g_chk[1] = Mk(h, L"BUTTON", L"Invert force", BS_AUTOCHECKBOX, 160, y, 120, 22, ID_INVERT, g_font);
@@ -189,7 +210,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         y += 38;
         Mk(h, L"BUTTON", L"Record 30 s (for tuning)", BS_PUSHBUTTON, 20, y, 200, 30, ID_RECORD, g_font);
 
-        g_status = Mk(h, L"STATIC", L"", SS_LEFT, 540, 14, 560, 680, -1, g_mono);
+        g_status = Mk(h, L"STATIC", L"", SS_LEFT, 540, 14, 560, 580, -1, g_mono);
         SendMessageW(g_chk[0], BM_SETCHECK, BST_CHECKED, 0);
         SyncControls();
         g_tel.Start();

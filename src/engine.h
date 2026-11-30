@@ -7,6 +7,7 @@
 #include "telemetry.h"
 #include "wheel.h"
 #include "vjoy.h"
+#include "realfeel.h"
 
 struct EngineStatus {
     bool   wheelOpen = false;
@@ -24,6 +25,7 @@ struct EngineStatus {
     float  rotation = 0;        // active lock-to-lock rotation
     float  softLock = 0;        // bump-stop force
     int    vehClass = 255;
+    RealFeelOut rf;
     std::wstring wheelName, vjoyStatus, reason;
 };
 

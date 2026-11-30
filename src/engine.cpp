@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "realfeel.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -47,6 +48,7 @@ void Engine::Run() {
     if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
 
     Wheel wheel; VJoy vjoy;
+    RealFeel rf;
     std::wstring openedMatch; int openedVjoy = -1; int64_t lastOpenTry = 0;
 
     // Interpolation state
@@ -155,6 +157,7 @@ void Engine::Run() {
 
             if (t.gear != lastGear && lastGear != 0 && t.gear != 0) gearKick = 1.0;
             lastGear = t.gear;
+            rf.OnFrame(t, deg);
         }
         double alpha = Clamp(age / framePeriod, 0.0, 1.0);
 
@@ -181,6 +184,9 @@ void Engine::Run() {
             double b = Clamp((double)s.centerBoost, 0.0, 0.5);
             baseNorm = baseNorm * (1.0 - b) + b * tanh(baseNorm / 0.12); // wide knee: no notch at centre
         }
+        // Real-car feel: understeer / loose-surface lightness scales the torque.
+        RealFeelOut rfo = rf.Tick(s, dt);
+        baseNorm *= rfo.baseScale;
 
         // ---- effects ----
         double speed = t.speedMs;
@@ -214,8 +220,10 @@ void Engine::Run() {
         }
         if (gearKick > 0) { audio += s.audio * 0.15 * gearKick; gearKick = std::max(0.0, gearKick - dt / 0.04); }
 
-        double total = s.ffbGain * (baseNorm + road + curb + slip + absFx + audio);
+        double total = s.ffbGain * (baseNorm + road + curb + slip + absFx + audio + rfo.vib);
         if (s.invert) total = -total;
+        // Oversteer cue is defined in "turns the wheel right" units -> DI via calibrated direction.
+        double cueOut = s.dirSign != 0 ? rfo.cueRight * s.dirSign * s.ffbGain : 0.0;
 
         // ---- gating / safety ----
         bool active = enabled_ && wheel.IsOpen() && t.valid && t.onTrack && age < 0.15;
@@ -236,7 +244,7 @@ void Engine::Run() {
             stabF = Clamp(-k * velF * s.dirSign, -0.3, 0.3) * fade;
         }
 
-        double target = total * fade + softF + stabF;
+        double target = (total + cueOut) * fade + softF + stabF;
 
         if (pulse_) { pulse_ = false; pulseTicks = 300; }
         if (pulseTicks > 0) { --pulseTicks; target = 0.15; }  // positive = should turn wheel RIGHT
@@ -280,14 +288,19 @@ void Engine::Run() {
             swprintf(name, 64, L"\\ffb_%04d%02d%02d_%02d%02d%02d.csv", tm.wYear, tm.wMonth, tm.wDay, tm.wHour, tm.wMinute, tm.wSecond);
             std::wstring file = dir + name;
             if (_wfopen_s(&rec, file.c_str(), L"w") == 0 && rec) {
-                fprintf(rec, "t,frame,speed_kmh,steer_deg,steer_vel_dps,shaft_nm,base_norm,road,slip,output,damper,soft_lock,stab\n");
+                fprintf(rec, "t,frame,speed_kmh,steer_deg,steer_vel_dps,shaft_nm,base_norm,road,slip,output,damper,soft_lock,stab,"
+                             "front_sa,rear_sa,rear_lat,slip_dir,over,under,cue,lock,spin,surface,impact,brake,throttle,grip_f,ride_f\n");
                 recLeft = req; recT = 0;
                 std::lock_guard<std::mutex> g(stm_); lastLog_ = file;
             } else rec = nullptr;
         }
         if (rec) {
-            fprintf(rec, "%.4f,%llu,%.1f,%.2f,%.1f,%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
-                recT, (unsigned long long)t.frame, speed * 3.6, deg, velF, t.shaftTorqueNm, baseNorm, road, slip, out, damp, softF, stabF);
+            fprintf(rec, "%.4f,%llu,%.1f,%.2f,%.1f,%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,"
+                         "%.2f,%.2f,%.3f,%d,%.3f,%.3f,%.4f,%.3f,%.3f,%.4f,%.4f,%.2f,%.2f,%.3f,%.4f\n",
+                recT, (unsigned long long)t.frame, speed * 3.6, deg, velF, t.shaftTorqueNm, baseNorm, road, slip, out, damp, softF, stabF,
+                rfo.frontSlipDeg, rfo.rearSlipDeg, 0.5 * (t.latGroundVel[2] + t.latGroundVel[3]), rfo.slipDirLearned,
+                rfo.oversteer, rfo.understeer, cueOut, rfo.lock, rfo.spin, rfo.surface, rfo.impact,
+                t.brake, t.throttle, 0.5 * (t.gripFract[0] + t.gripFract[1]), t.frontRideHeight);
             recT += dt; recLeft -= dt;
             if (recLeft <= 0) { fclose(rec); rec = nullptr; recLeft = 0; }
         }
@@ -307,6 +320,7 @@ void Engine::Run() {
             st_.wheelName = wheel.IsOpen() ? wheel.Name() : L"(no FFB wheel matching '" + s.deviceMatch + L"')";
             st_.vjoyStatus = s.vjoyPassthrough ? vjoy.Status() : L"passthrough off";
             st_.reason = reason;
+            st_.rf = rfo;
             st_.steerDeg = (float)deg; st_.rotation = (float)rot; st_.softLock = (float)softF; st_.vehClass = t.vehClass;
             st_.dataAgeMs = (float)std::min(age * 1000.0, 99999.0);
         }

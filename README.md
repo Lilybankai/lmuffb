@@ -54,6 +54,19 @@ Use the same car in both games if you can (the BMW M4 GT3 exists in both).
 - **Telemetry rate** is shown in the status panel. LMU's shaft torque updates slower than 1 kHz, so MyFFB interpolates between frames. If it feels grainy, add 2–5 ms of *Extra smoothing*.
 - **Save** writes `build\myffb.ini`. **Reset to my AC EVO** restores the values above.
 
+## Real-car feel (MyFFB additions)
+
+| Slider | What you feel | Source in LMU telemetry |
+|---|---|---|
+| Oversteer cue | Wheel pulls toward counter-steer as the rear slides | Rear vs front slip angle. The slide direction is **learned** from your normal cornering, about 3 s of corners per session, and the cue stays off until then. |
+| Understeer drop-off | Wheel goes lighter as the fronts pass about 6° of slip | Front slip angle |
+| Lock-ups | 22 Hz judder when a tyre locks (not while ABS is working) | Wheel rotation vs ground speed |
+| Wheelspin | 32 Hz buzz when the rears spin on power | Same, on the rear wheels |
+| Surface texture | Grass, dirt and gravel rumble and feel lighter | Surface type for each tyre |
+| Impacts | Short jolt on contact | Last impact time and magnitude |
+
+The thresholds are first estimates. The recorder logs every one of these signals, so they can be checked against real driving.
+
 ## Safety
 
 - Forces only run while you're on track with fresh telemetry. They fade in over 0.5 s and out over 0.25 s, including when paused or in menus.

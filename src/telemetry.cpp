@@ -95,7 +95,18 @@ void Telemetry::Run() {
                         snap_.latPatchVel[w] = wh.mLateralPatchVel;
                         snap_.lonPatchVel[w] = wh.mLongitudinalPatchVel;
                         snap_.load[w] = wh.mTireLoad;
+                        snap_.latGroundVel[w] = wh.mLateralGroundVel;
+                        snap_.lonGroundVel[w] = wh.mLongitudinalGroundVel;
+                        snap_.wheelRot[w] = wh.mRotation;
+                        snap_.radiusM[w] = wh.mStaticUndeflectedRadius / 100.0;
+                        snap_.gripFract[w] = wh.mGripFract;
                     }
+                    snap_.throttle = ti.mUnfilteredThrottle;
+                    snap_.brake = ti.mUnfilteredBrake;
+                    snap_.frontRideHeight = ti.mFrontRideHeight;
+                    snap_.rearRideHeight = ti.mRearRideHeight;
+                    snap_.lastImpactET = ti.mLastImpactET;
+                    snap_.lastImpactMag = ti.mLastImpactMagnitude;
                     memcpy(snap_.car, ti.mVehicleName, sizeof(snap_.car));
                     snap_.car[63] = 0;
                     snap_.vehClass = (uint8_t)ti.mVehicleClass;

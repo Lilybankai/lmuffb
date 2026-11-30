@@ -26,6 +26,13 @@ struct TelemSnap {
     double   suspDefl[4] = {};   // m
     double   latPatchVel[4] = {}, lonPatchVel[4] = {};
     double   load[4] = {};
+    double   latGroundVel[4] = {}, lonGroundVel[4] = {};
+    double   wheelRot[4] = {};   // rad/s
+    double   radiusM[4] = {};    // static undeflected radius
+    double   gripFract[4] = {};
+    double   throttle = 0, brake = 0;
+    double   frontRideHeight = 0, rearRideHeight = 0;
+    double   lastImpactET = 0, lastImpactMag = 0;
     char     car[64] = {};
     uint8_t  vehClass = 0xFF;    // IP_VehicleClass: 0 Hypercar, 2 LMP2 ELMS, 3 LMP2, 4 LMP3, 5 GTE, 6 GT3, 8 pace car
 };

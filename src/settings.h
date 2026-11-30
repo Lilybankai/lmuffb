@@ -35,6 +35,14 @@ struct Settings {
     float masterLimit   = 1.00f; // hard cap on output (safety)
     bool  vjoyPassthrough = true;
 
+    // ---- Real-car feel (MyFFB additions, not in AC EVO) ----
+    float oversteerCue = 0.5f;  // wheel pulls toward counter-steer as the rear slides
+    float understeer   = 0.5f;  // wheel goes lighter as the fronts slide past peak grip
+    float lockups      = 0.6f;  // judder when a tyre locks under braking
+    float wheelspin    = 0.4f;  // buzz when the rears spin on power
+    float surfaceFx    = 0.6f;  // grass / dirt / gravel texture and lightness
+    float impacts      = 0.6f;  // jolt on contact / wall hits
+
     // ---- Rotation per car class (software lock; R9 stays at baseRotation in Pit House) ----
     bool  autoRotation  = true;
     float baseRotation  = 720.f; // must equal Pit House max steering angle + game steering angle
