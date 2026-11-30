@@ -24,9 +24,13 @@ class RealFeel {
 public:
     // Call once per new telemetry frame.
     void OnFrame(const TelemSnap& t, double steerDeg);
-    // Call every engine tick.
-    RealFeelOut Tick(const Settings& s, double dt);
+    // Call every engine tick. Thresholds come from AutoTune (per car) or defaults.
+    RealFeelOut Tick(const Settings& s, double dt, double usOnsetDeg = 6.0, double osDeadbandDeg = 1.0);
     void Reset();
+    int SlipDir() const { return slipDir_; }
+    void SetSlipDir(int d) { slipDir_ = d; if (d) { learnAcc_ = 0; learnN_ = 0; } }
+    double FrontSA() const { return frontSA_; }
+    double RearSA() const { return rearSA_; }
 private:
     double Noise();
     // per-frame targets

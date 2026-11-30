@@ -8,6 +8,7 @@
 #include "wheel.h"
 #include "vjoy.h"
 #include "realfeel.h"
+#include "autotune.h"
 
 struct EngineStatus {
     bool   wheelOpen = false;
@@ -26,6 +27,7 @@ struct EngineStatus {
     float  softLock = 0;        // bump-stop force
     int    vehClass = 255;
     RealFeelOut rf;
+    AutoTuneStatus at;
     std::wstring wheelName, vjoyStatus, reason;
 };
 
@@ -42,6 +44,7 @@ public:
     void Reconnect() { reconnect_ = true; }
     void Calibrate() { calib_ = true; }
     void Record(double seconds) { recordReq_ = seconds; }
+    void ResetAutoTune() { resetAt_ = true; }   // forget what was learned for the current car
     double RecordingLeft() const { return recordLeft_; }
     std::wstring LastLog() { std::lock_guard<std::mutex> g(stm_); return lastLog_; }
     // Result of the last calibration: +1 / -1 = success, 99 = failed (wheel didn't move), 0 = none pending.
@@ -53,6 +56,7 @@ private:
     std::thread th_;
     std::atomic<bool> run_{false}, enabled_{true}, pulse_{false}, reconnect_{true}, calib_{false};
     std::atomic<int> calibResult_{0};
+    std::atomic<bool> resetAt_{false};
     std::atomic<double> recordReq_{0}, recordLeft_{0};
     std::wstring lastLog_;
     std::mutex sm_, stm_;

@@ -67,6 +67,17 @@ Use the same car in both games if you can (the BMW M4 GT3 exists in both).
 
 The thresholds are first estimates. The recorder logs every one of these signals, so they can be checked against real driving.
 
+## Live auto-tune (learned per car)
+
+What's learned is saved for each car in `build\autotune.ini`, so the next session in the same car starts already tuned. **Forget this car** clears it.
+
+| Tuner | What it learns | Needs |
+|---|---|---|
+| Auto strength | Torque reference = the car's 98th-percentile steering torque ÷ 1.9, calibrated so the McLaren GT3 gives the hand-tuned 40 Nm. Every car ends up equally strong, with gain still under your control. It changes at most about 3% per second. | About 20 s of driving above 72 km/h |
+| Wobble guard | Detects the wheel swinging regularly at 3–10 Hz without dying out, adds stability damping in steps, and lets it decay again (halving in about 10 s) | Nothing; always watching |
+| Understeer onset | The front slip angle where steering torque per unit of front load peaks. It only uses the result once the curve is seen to fall at least 10% after the peak. | Corners pushed to the limit |
+| Oversteer threshold | The 90th percentile of rear-minus-front slip in clean corners, plus 0.5° | About 6 s of steady cornering |
+
 ## Safety
 
 - Forces only run while you're on track with fresh telemetry. They fade in over 0.5 s and out over 0.25 s, including when paused or in menus.

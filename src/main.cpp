@@ -9,7 +9,8 @@
 
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
-enum { ID_TIMER = 1, ID_SAVE = 100, ID_RESET, ID_PULSE, ID_RECONNECT, ID_ENABLE, ID_INVERT, ID_GAMEFFB, ID_VJOY, ID_MATCH, ID_AUTOROT, ID_CALIB, ID_RECORD, ID_SLIDER0 = 200 };
+enum { ID_TIMER = 1, ID_SAVE = 100, ID_RESET, ID_PULSE, ID_RECONNECT, ID_ENABLE, ID_INVERT, ID_GAMEFFB, ID_VJOY, ID_MATCH, ID_AUTOROT, ID_CALIB, ID_RECORD,
+       ID_AT_STRENGTH, ID_AT_WOBBLE, ID_AT_US, ID_AT_OS, ID_AT_RESET, ID_SLIDER0 = 200 };
 
 struct SliderDef { const wchar_t* label; float Settings::* field; float lo, hi, step; const wchar_t* fmt; float disp; };
 static const SliderDef kSliders[] = {
@@ -52,7 +53,7 @@ static const int kRightCol = 21; // sliders from this index go in the right colu
 static Settings g_set;
 static Telemetry g_tel;
 static Engine g_eng;
-static HWND g_tb[kNum], g_val[kNum], g_status, g_match, g_chk[5];
+static HWND g_tb[kNum], g_val[kNum], g_status, g_match, g_chk[5], g_at[4];
 static HFONT g_font, g_mono, g_bold;
 static std::wstring g_calibMsg;
 
@@ -81,6 +82,10 @@ static void SyncControls() {
     SendMessageW(g_chk[2], BM_SETCHECK, g_set.useGameFfb ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_chk[3], BM_SETCHECK, g_set.vjoyPassthrough ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_chk[4], BM_SETCHECK, g_set.autoRotation ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(g_at[0], BM_SETCHECK, g_set.autoStrength ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(g_at[1], BM_SETCHECK, g_set.wobbleGuard ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(g_at[2], BM_SETCHECK, g_set.autoUndersteer ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(g_at[3], BM_SETCHECK, g_set.autoOversteer ? BST_CHECKED : BST_UNCHECKED, 0);
     SetWindowTextW(g_match, g_set.deviceMatch.c_str());
 }
 
@@ -111,6 +116,12 @@ static void UpdateStatus() {
     wchar_t learnBuf[96];
     if (e.rf.slipDirLearned) swprintf(learnBuf, 96, L"learned - oversteer cue active");
     else swprintf(learnBuf, 96, L"learning %.0f%% (drive some corners)", e.rf.learnProgress * 100.f);
+    wchar_t atRef[96], atUs[32], atOs[32];
+    if (!g_set.autoStrength) swprintf(atRef, 96, L"off (manual %.1f Nm)", g_set.refTorqueNm);
+    else if (e.at.refLearned) swprintf(atRef, 96, L"%.1f Nm  (car peak %.0f Nm)", e.at.refNm, e.at.p98Nm);
+    else swprintf(atRef, 96, L"learning %d%%  (using %.1f Nm)", std::min(100, e.at.refSamples * 100 / 2000), g_set.refTorqueNm);
+    swprintf(atUs, 32, e.at.usLearned ? L"%.1fdeg" : L"%.1f?", e.at.usOnsetDeg);
+    swprintf(atOs, 32, e.at.osLearned ? L"%.1fdeg" : L"%.1f?", e.at.osDeadbandDeg);
     wchar_t b[3072];
     swprintf(b, 3072,
         L"LMU shared memory : %s\r\n"
@@ -136,6 +147,8 @@ static void UpdateStatus() {
         L"Surface %-8s  slip angle F %4.1f  R %4.1f deg\r\n"
         L"Over %.2f Under %.2f Lock %.2f Spin %.2f Hit %+.2f\r\n"
         L"Slide direction   : %s\r\n"
+        L"Auto strength : %s\r\n"
+        L"Auto US %s  OS %s  wobble +%.2f (%d)\r\n"
         L"\r\n"
         L"OUTPUT            : %+6.3f\r\n%s\r\n"
         L"Clipping          : %.1f%%  %s\r\n"
@@ -159,6 +172,7 @@ static void UpdateStatus() {
         e.rf.surfaceName, e.rf.frontSlipDeg, e.rf.rearSlipDeg,
         e.rf.oversteer, e.rf.understeer, e.rf.lock, e.rf.spin, e.rf.impact,
         learnBuf,
+        atRef, atUs, atOs, e.at.wobbleBoost, e.at.wobbleEvents,
         e.output, Bar(e.output).c_str(),
         e.clipPct, e.clipPct > 5.f ? L"<- too high: lower gain or raise torque ref" : L"",
         recBuf);
@@ -188,6 +202,16 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             SendMessageW(g_tb[i], TBM_SETRANGE, TRUE, MAKELPARAM(0, ToPos(d, d.hi)));
             g_val[i] = Mk(h, L"STATIC", L"", 0, x0 + 430, y + 4, 80, 20, -1, g_font);
             y += 32;
+        }
+        // Auto-tune section, right column under Real-car feel
+        {
+            int ya = y + 6;
+            Mk(h, L"STATIC", L"Auto-tune (learned per car)", 0, x0 + 14, ya + 4, 400, 20, -1, g_bold); ya += 28;
+            g_at[0] = Mk(h, L"BUTTON", L"Auto strength", BS_AUTOCHECKBOX, x0 + 24, ya, 200, 22, ID_AT_STRENGTH, g_font);
+            g_at[1] = Mk(h, L"BUTTON", L"Wobble guard", BS_AUTOCHECKBOX, x0 + 250, ya, 200, 22, ID_AT_WOBBLE, g_font); ya += 26;
+            g_at[2] = Mk(h, L"BUTTON", L"Understeer onset", BS_AUTOCHECKBOX, x0 + 24, ya, 200, 22, ID_AT_US, g_font);
+            g_at[3] = Mk(h, L"BUTTON", L"Oversteer threshold", BS_AUTOCHECKBOX, x0 + 250, ya, 200, 22, ID_AT_OS, g_font); ya += 30;
+            Mk(h, L"BUTTON", L"Forget this car", BS_PUSHBUTTON, x0 + 24, ya, 160, 27, ID_AT_RESET, g_font);
         }
         if (yLeft) y = yLeft;
         y += 6;
@@ -239,6 +263,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case ID_VJOY:    g_set.vjoyPassthrough = checked(3); g_eng.SetSettings(g_set); break;
         case ID_AUTOROT: g_set.autoRotation = checked(4); g_eng.SetSettings(g_set); break;
         case ID_RECORD:  g_eng.Record(30.0); break;
+        case ID_AT_STRENGTH: g_set.autoStrength = SendMessageW(g_at[0], BM_GETCHECK, 0, 0) == BST_CHECKED; g_eng.SetSettings(g_set); break;
+        case ID_AT_WOBBLE:   g_set.wobbleGuard = SendMessageW(g_at[1], BM_GETCHECK, 0, 0) == BST_CHECKED; g_eng.SetSettings(g_set); break;
+        case ID_AT_US:       g_set.autoUndersteer = SendMessageW(g_at[2], BM_GETCHECK, 0, 0) == BST_CHECKED; g_eng.SetSettings(g_set); break;
+        case ID_AT_OS:       g_set.autoOversteer = SendMessageW(g_at[3], BM_GETCHECK, 0, 0) == BST_CHECKED; g_eng.SetSettings(g_set); break;
+        case ID_AT_RESET:    g_eng.ResetAutoTune(); break;
         case ID_CALIB:  g_calibMsg = L"calibrating... hands OFF the wheel"; g_eng.Calibrate(); break;
         case ID_MATCH:
             if (HIWORD(w) == EN_KILLFOCUS) {

@@ -79,7 +79,7 @@ void RealFeel::OnFrame(const TelemSnap& t, double steerDeg) {
     }
 }
 
-RealFeelOut RealFeel::Tick(const Settings& s, double dt) {
+RealFeelOut RealFeel::Tick(const Settings& s, double dt, double usOnsetDeg, double osDeadbandDeg) {
     RealFeelOut o;
     o.frontSlipDeg = frontSA_; o.rearSlipDeg = rearSA_;
     o.slipDirLearned = slipDir_;
@@ -87,7 +87,7 @@ RealFeelOut RealFeel::Tick(const Settings& s, double dt) {
     o.surfaceName = surfName_;
 
     // ---- Oversteer cue: rear slip angle exceeding front -> pull toward counter-steer ----
-    double over = speed_ > 8.0 ? Clamp((rearSA_ - frontSA_ - 1.0) / 6.0, 0.0, 1.0) : 0.0;
+    double over = speed_ > 8.0 ? Clamp((rearSA_ - frontSA_ - osDeadbandDeg) / 6.0, 0.0, 1.0) : 0.0;
     double cueTarget = 0;
     if (slipDir_ != 0 && over > 0) {
         // slipDir is learned so that rearLat*slipDir > 0 in a RIGHT-hand corner (tail drifts left).
@@ -98,8 +98,8 @@ RealFeelOut RealFeel::Tick(const Settings& s, double dt) {
     cueS_ += Clamp(dt / 0.03, 0.0, 1.0) * (cueTarget - cueS_); // 30 ms smoothing
     o.cueRight = cueS_; o.oversteer = over;
 
-    // ---- Understeer drop-off: fronts past ~6 deg slip -> lighter wheel ----
-    double under = speed_ > 8.0 ? Clamp((frontSA_ - 6.0) / 6.0, 0.0, 1.0) : 0.0;
+    // ---- Understeer drop-off: fronts past peak-grip slip angle -> lighter wheel ----
+    double under = speed_ > 8.0 ? Clamp((frontSA_ - usOnsetDeg) / 5.0, 0.0, 1.0) : 0.0;
     underS_ += Clamp(dt / 0.05, 0.0, 1.0) * (under - underS_);
     o.understeer = underS_;
     double scale = 1.0 - 0.5 * s.understeer * underS_;

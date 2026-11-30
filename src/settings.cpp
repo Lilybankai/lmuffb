@@ -61,6 +61,10 @@ bool LoadSettings(Settings& s) {
     s.wheelspin      = RdF(f, L"wheelspin", s.wheelspin);
     s.surfaceFx      = RdF(f, L"surfaceFx", s.surfaceFx);
     s.impacts        = RdF(f, L"impacts", s.impacts);
+    s.autoStrength   = RdF(f, L"autoStrength", s.autoStrength ? 1.f : 0.f) > 0.5f;
+    s.wobbleGuard    = RdF(f, L"wobbleGuard", s.wobbleGuard ? 1.f : 0.f) > 0.5f;
+    s.autoUndersteer = RdF(f, L"autoUndersteer", s.autoUndersteer ? 1.f : 0.f) > 0.5f;
+    s.autoOversteer  = RdF(f, L"autoOversteer", s.autoOversteer ? 1.f : 0.f) > 0.5f;
     wchar_t b[128];
     GetPrivateProfileStringW(SEC, L"deviceMatch", s.deviceMatch.c_str(), b, 128, f.c_str());
     s.deviceMatch = b;
@@ -103,5 +107,9 @@ void SaveSettings(const Settings& s) {
     WrF(f, L"wheelspin", s.wheelspin);
     WrF(f, L"surfaceFx", s.surfaceFx);
     WrF(f, L"impacts", s.impacts);
+    WrF(f, L"autoStrength", s.autoStrength ? 1.f : 0.f);
+    WrF(f, L"wobbleGuard", s.wobbleGuard ? 1.f : 0.f);
+    WrF(f, L"autoUndersteer", s.autoUndersteer ? 1.f : 0.f);
+    WrF(f, L"autoOversteer", s.autoOversteer ? 1.f : 0.f);
     WritePrivateProfileStringW(SEC, L"deviceMatch", s.deviceMatch.c_str(), f.c_str());
 }

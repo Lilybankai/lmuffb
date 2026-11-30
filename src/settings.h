@@ -43,6 +43,12 @@ struct Settings {
     float surfaceFx    = 0.6f;  // grass / dirt / gravel texture and lightness
     float impacts      = 0.6f;  // jolt on contact / wall hits
 
+    // ---- Live auto-tune (learned per car, saved in autotune.ini) ----
+    bool  autoStrength   = true;  // torque reference from each car's real peak torque
+    bool  wobbleGuard    = true;  // add damping when the wheel self-oscillates
+    bool  autoUndersteer = true;  // understeer onset at the car's peak-grip slip angle
+    bool  autoOversteer  = true;  // oversteer cue threshold from the car's normal rear slip
+
     // ---- Rotation per car class (software lock; R9 stays at baseRotation in Pit House) ----
     bool  autoRotation  = true;
     float baseRotation  = 720.f; // must equal Pit House max steering angle + game steering angle

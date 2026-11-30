@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <mmsystem.h>
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
@@ -49,6 +50,9 @@ void Engine::Run() {
 
     Wheel wheel; VJoy vjoy;
     RealFeel rf;
+    AutoTune at;
+    char lastCar[64] = "\x01"; // force SetCar on first frame
+    double wobble = 0;
     std::wstring openedMatch; int openedVjoy = -1; int64_t lastOpenTry = 0;
 
     // Interpolation state
@@ -157,7 +161,17 @@ void Engine::Run() {
 
             if (t.gear != lastGear && lastGear != 0 && t.gear != 0) gearKick = 1.0;
             lastGear = t.gear;
+            // Car changed -> load what we learned about this car last time.
+            if (strncmp(lastCar, t.car, sizeof(lastCar)) != 0 || resetAt_.exchange(false)) {
+                bool reset = strncmp(lastCar, t.car, sizeof(lastCar)) == 0;
+                memcpy(lastCar, t.car, sizeof(lastCar));
+                if (reset) at.ResetCar(); else at.SetCar(t.car);
+                rf.Reset();
+                rf.SetSlipDir(at.SlipDir());
+            }
             rf.OnFrame(t, deg);
+            at.OnFrame(t, deg, velF, rf.FrontSA(), rf.RearSA());
+            if (rf.SlipDir() != 0) at.SetSlipDir(rf.SlipDir());
         }
         double alpha = Clamp(age / framePeriod, 0.0, 1.0);
 
@@ -169,7 +183,8 @@ void Engine::Run() {
             // prediction 1: extrapolate cur + slope (no frame lag, slightly noisier)
             double p = Clamp((double)s.prediction, 0.0, 1.0);
             baseNm = prevBase + (curBase - prevBase) * (alpha + p);
-            baseNorm = baseNm / std::max(1.0f, s.refTorqueNm);
+            double refNm = s.autoStrength ? at.RefNm(s.refTorqueNm) : s.refTorqueNm;
+            baseNorm = baseNm / std::max(1.0, refNm);
             // Parked/very slow: LMU's tyres act like a very stiff spring -> scale down to avoid oscillation.
             double park = Clamp(t.speedMs / 5.5, 0.0, 1.0); // full force by ~20 km/h
             baseNorm *= s.parkingForce + (1.0 - s.parkingForce) * park;
@@ -185,7 +200,9 @@ void Engine::Run() {
             baseNorm = baseNorm * (1.0 - b) + b * tanh(baseNorm / 0.12); // wide knee: no notch at centre
         }
         // Real-car feel: understeer / loose-surface lightness scales the torque.
-        RealFeelOut rfo = rf.Tick(s, dt);
+        RealFeelOut rfo = rf.Tick(s, dt,
+            s.autoUndersteer ? at.UsOnsetDeg() : 6.0,
+            s.autoOversteer ? at.OsDeadbandDeg() : 1.0);
         baseNorm *= rfo.baseScale;
 
         // ---- effects ----
@@ -234,13 +251,15 @@ void Engine::Run() {
             !t.onTrack ? L"not in a car" :
             age >= 0.15 ? L"telemetry not updating (paused / menu?)" : L"sending forces";
         fade = Clamp(fade + (active ? dt / 0.5 : -dt / 0.25), 0.0, 1.0);
+        // Wobble guard: extra damping while the wheel is self-oscillating (decays when it stops).
+        wobble = s.wobbleGuard ? at.TickWobble(velF, dt, active) : 0.0;
         // Stability damper (in the constant force, so Pit House game-damping % doesn't dilute it).
         // force-to-the-right = -k * wheel velocity; DI output = force-to-the-right * dirSign.
         double stabF = 0;
         if (s.dirSign != 0) {
             double lowW = 1.0 - Clamp(speed / 8.0, 0.0, 1.0);            // 1 parked -> 0 by ~30 km/h
             double hiW = Clamp((speed - 15.0) / 35.0, 0.0, 1.0);         // 0 below ~55 km/h -> 1 by ~180 km/h
-            double k = 0.004 * (s.lowSpeedDamping * lowW + s.hsDamping * hiW); // output per deg/s
+            double k = 0.004 * (s.lowSpeedDamping * lowW + s.hsDamping * hiW + wobble); // output per deg/s
             stabF = Clamp(-k * velF * s.dirSign, -0.3, 0.3) * fade;
         }
 
@@ -289,18 +308,21 @@ void Engine::Run() {
             std::wstring file = dir + name;
             if (_wfopen_s(&rec, file.c_str(), L"w") == 0 && rec) {
                 fprintf(rec, "t,frame,speed_kmh,steer_deg,steer_vel_dps,shaft_nm,base_norm,road,slip,output,damper,soft_lock,stab,"
-                             "front_sa,rear_sa,rear_lat,slip_dir,over,under,cue,lock,spin,surface,impact,brake,throttle,grip_f,ride_f\n");
+                             "front_sa,rear_sa,rear_lat,slip_dir,over,under,cue,lock,spin,surface,impact,brake,throttle,grip_f,ride_f,"
+                             "ref_nm,us_onset,os_deadband,wobble\n");
                 recLeft = req; recT = 0;
                 std::lock_guard<std::mutex> g(stm_); lastLog_ = file;
             } else rec = nullptr;
         }
         if (rec) {
             fprintf(rec, "%.4f,%llu,%.1f,%.2f,%.1f,%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,"
-                         "%.2f,%.2f,%.3f,%d,%.3f,%.3f,%.4f,%.3f,%.3f,%.4f,%.4f,%.2f,%.2f,%.3f,%.4f\n",
+                         "%.2f,%.2f,%.3f,%d,%.3f,%.3f,%.4f,%.3f,%.3f,%.4f,%.4f,%.2f,%.2f,%.3f,%.4f,"
+                         "%.2f,%.2f,%.2f,%.3f\n",
                 recT, (unsigned long long)t.frame, speed * 3.6, deg, velF, t.shaftTorqueNm, baseNorm, road, slip, out, damp, softF, stabF,
                 rfo.frontSlipDeg, rfo.rearSlipDeg, 0.5 * (t.latGroundVel[2] + t.latGroundVel[3]), rfo.slipDirLearned,
                 rfo.oversteer, rfo.understeer, cueOut, rfo.lock, rfo.spin, rfo.surface, rfo.impact,
-                t.brake, t.throttle, 0.5 * (t.gripFract[0] + t.gripFract[1]), t.frontRideHeight);
+                t.brake, t.throttle, 0.5 * (t.gripFract[0] + t.gripFract[1]), t.frontRideHeight,
+                s.autoStrength ? at.RefNm(s.refTorqueNm) : (double)s.refTorqueNm, at.UsOnsetDeg(), at.OsDeadbandDeg(), wobble);
             recT += dt; recLeft -= dt;
             if (recLeft <= 0) { fclose(rec); rec = nullptr; recLeft = 0; }
         }
@@ -321,6 +343,7 @@ void Engine::Run() {
             st_.vjoyStatus = s.vjoyPassthrough ? vjoy.Status() : L"passthrough off";
             st_.reason = reason;
             st_.rf = rfo;
+            st_.at = at.Status();
             st_.steerDeg = (float)deg; st_.rotation = (float)rot; st_.softLock = (float)softF; st_.vehClass = t.vehClass;
             st_.dataAgeMs = (float)std::min(age * 1000.0, 99999.0);
         }
