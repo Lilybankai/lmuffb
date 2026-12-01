@@ -21,6 +21,7 @@ struct Settings {
 
     // ---- LMU bridge (not AC EVO settings, these adapt LMU's signal) ----
     float refTorqueNm   = 40.f;  // LMU steering shaft torque that maps to 100% signal before gain
+    float refTorqueIrNm = 20.f;  // same for iRacing (SteeringWheelTorque); a first guess, auto strength learns it per car
     float smoothingMs   = 0.f;   // extra low-pass on the base torque (0 = off)
     float centerBoost   = 0.06f; // lifts small forces near centre (fills the dead spot)
     float prediction    = 0.0f;  // 0 = interpolate (1 telemetry frame of lag), 1 = extrapolate (no lag)
@@ -57,9 +58,13 @@ struct Settings {
     float softLock      = 1.0f;  // bump-stop strength
     int   dirSign       = -1;    // +1: positive DI force turns wheel right, -1: left, 0: not calibrated
     int   vjoyId        = 1;
+    // iRacing: which way SteeringWheelTorque pushes, learned from cornering (0 = not learned yet).
+    // +1 = positive torque pushes the wheel right.
+    int   irTorqueSign  = 0;
     std::wstring deviceMatch = L"MOZA";
 };
 
 std::wstring SettingsPath();             // myffb.ini next to the exe
 bool LoadSettings(Settings& s);          // false if no file yet (defaults kept)
 void SaveSettings(const Settings& s);
+void SaveIrTorqueSign(int sign);         // just that one key (doesn't save unsaved slider changes)

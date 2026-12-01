@@ -26,26 +26,41 @@ TelemSnap Telemetry::Get() {
 }
 
 void Telemetry::Run() {
+    while (run_) {
+        // iRacing says outright whether it is running (header status bit); LMU's mapping can
+        // outlive the game while another app (Apex) holds it open. So check iRacing first.
+        if (IRacingLive() && RunIRacing()) continue;
+        if (RunLmu()) continue;
+        connected_ = false; sim_ = (int)Sim::None;
+        Sleep(500);
+    }
+}
+
+bool Telemetry::RunLmu() {
     // Local scratch copy of the player's telemetry (TelemInfoV01 is ~2KB).
     static TelemInfoV01 ti;
 
-    while (run_) {
+    {
         HANDLE map = OpenFileMappingA(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, LMU_SHARED_MEMORY_FILE);
-        if (!map) { connected_ = false; Sleep(500); continue; }
+        if (!map) return false;
         auto* buf = (SharedMemoryLayout*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedMemoryLayout));
         auto lock = SharedMemoryLock::MakeSharedMemoryLock();
         auto waiter = SharedMemoryUpdateWaiter::MakeSharedMemoryUpdateWaiter();
         if (!buf || !lock) {
             if (buf) UnmapViewOfFile(buf);
             CloseHandle(map);
-            connected_ = false; Sleep(500); continue;
+            return false;
         }
-        connected_ = true;
+        connected_ = true; sim_ = (int)Sim::LMU;
+        {
+            std::lock_guard<std::mutex> g(m_);
+            snap_ = TelemSnap(); snap_.sim = Sim::LMU;
+        }
 
         double lastElapsed = -1; float lastFfb = 1e30f;
         uint64_t frame = 0, ffbFrame = 0;
         int telemCount = 0, ffbCount = 0;
-        int64_t rateT0 = Qpc(), lastNew = Qpc();
+        int64_t rateT0 = Qpc(), lastNew = Qpc(), lastProbe = 0, lastData = Qpc();
 
         while (run_) {
             if (waiter) { waiter->WaitForNextFrame(50); }
@@ -75,10 +90,12 @@ void Telemetry::Run() {
                 snap_.gameFfbTorque = ffb;
                 snap_.ffbFrame = ffbFrame;
                 if (newTelem) {
-                    lastElapsed = ti.mElapsedTime; ++frame; ++telemCount; lastNew = now;
+                    lastElapsed = ti.mElapsedTime; ++frame; ++telemCount; lastNew = now; lastData = now;
                     snap_.valid = true;
                     snap_.frame = frame;
                     snap_.recvQpc = now;
+                    snap_.physFrame = frame;
+                    snap_.physQpc = now;
                     snap_.elapsed = ti.mElapsedTime;
                     snap_.shaftTorqueNm = ti.mSteeringShaftTorque;
                     snap_.speedMs = sqrt(ti.mLocalVel.x * ti.mLocalVel.x + ti.mLocalVel.y * ti.mLocalVel.y + ti.mLocalVel.z * ti.mLocalVel.z);
@@ -118,6 +135,11 @@ void Telemetry::Run() {
                 telemHz_ = telemCount / dt; ffbHz_ = ffbCount / dt;
                 telemCount = ffbCount = 0; rateT0 = now;
             }
+            // LMU silent for a while: if iRacing is running instead, hand over to it.
+            if ((now - lastData) / QpcFreq() > 3.0 && (now - lastProbe) / QpcFreq() > 1.0) {
+                lastProbe = now;
+                if (IRacingLive()) break;
+            }
             // If the waiter failed to open (LMU not fully up), retry it periodically.
             if (!waiter && (now - lastNew) / QpcFreq() > 2.0) {
                 waiter = SharedMemoryUpdateWaiter::MakeSharedMemoryUpdateWaiter();
@@ -128,4 +150,5 @@ void Telemetry::Run() {
         CloseHandle(map);
         connected_ = false;
     }
+    return true;
 }

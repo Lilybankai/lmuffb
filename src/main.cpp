@@ -25,8 +25,9 @@ static const SliderDef kSliders[] = {
     { L"Tyre Slips Effects",    &Settings::slips,          0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
     { L"ABS Effects",           &Settings::abs,            0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
     { L"Audio-based FFB",       &Settings::audio,          0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
-    // --- LMU bridge ---
+    // --- Game bridge ---
     { L"LMU torque reference",  &Settings::refTorqueNm,    3.f, 60.f, 0.5f,  L"%.1f Nm", 1.f },
+    { L"iRacing torque reference", &Settings::refTorqueIrNm, 3.f, 60.f, 0.5f, L"%.1f Nm", 1.f },
     { L"Extra smoothing",       &Settings::smoothingMs,    0.f, 30.f, 0.5f,  L"%.1f ms", 1.f },
     { L"Center boost",          &Settings::centerBoost,    0.f, 0.3f, 0.01f, L"%.0f%%", 100.f },
     { L"Signal prediction",     &Settings::prediction,     0.f, 1.f,  0.05f, L"%.0f%%", 100.f },
@@ -48,7 +49,7 @@ static const SliderDef kSliders[] = {
     { L"Impacts",               &Settings::impacts,        0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
 };
 static const int kNum = sizeof(kSliders) / sizeof(kSliders[0]);
-static const int kRightCol = 21; // sliders from this index go in the right column
+static const int kRightCol = 22; // sliders from this index go in the right column
 
 static Settings g_set;
 static Telemetry g_tel;
@@ -113,25 +114,36 @@ static void UpdateStatus() {
     if (left > 0) swprintf(recBuf, 400, L"%.0f s left...", left);
     else if (!last.empty()) swprintf(recBuf, 400, L"saved %s", last.substr(last.find_last_of(L"\\") + 1).c_str());
     else swprintf(recBuf, 400, L"-");
+    const bool ir = t.sim == Sim::IRacing;
     wchar_t learnBuf[96];
-    if (e.rf.slipDirLearned) swprintf(learnBuf, 96, L"learned - oversteer cue active");
+    if (ir) swprintf(learnBuf, 96, L"n/a on iRacing (no tyre slip data)");
+    else if (e.rf.slipDirLearned) swprintf(learnBuf, 96, L"learned - oversteer cue active");
     else swprintf(learnBuf, 96, L"learning %.0f%% (drive some corners)", e.rf.learnProgress * 100.f);
     wchar_t atRef[96], atUs[32], atOs[32];
     if (!g_set.autoStrength) swprintf(atRef, 96, L"off (manual %.1f Nm)", g_set.refTorqueNm);
     else if (e.at.refLearned) swprintf(atRef, 96, L"%.1f Nm  (car peak %.0f Nm)", e.at.refNm, e.at.p98Nm);
-    else swprintf(atRef, 96, L"learning %d%%  (using %.1f Nm)", std::min(100, e.at.refSamples * 100 / 2000), g_set.refTorqueNm);
+    else swprintf(atRef, 96, L"learning %d%%  (using %.1f Nm)", std::min(100, e.at.refSamples * 100 / 2000), ir ? g_set.refTorqueIrNm : g_set.refTorqueNm);
+    wchar_t gameBuf[160], classBuf[200];
+    if (!g_tel.Connected()) swprintf(gameBuf, 160, L"waiting for LMU or iRacing...");
+    else if (ir) swprintf(gameBuf, 160, L"iRacing   torque %s, %s, %s",
+        t.hasTorqueST ? L"360 Hz" : L"60 Hz only", t.hasShocks ? L"road from shocks" : L"no road data", t.hasSurface ? L"surface" : L"no surface");
+    else swprintf(gameBuf, 160, L"Le Mans Ultimate");
+    std::wstring signTxt = t.torqueSignKnown ? L"learned" : std::to_wstring((int)(t.signLearn * 100)) + L"% learned - drive some corners";
+    if (ir) swprintf(classBuf, 200, L"%S  ->  car lock %.0f deg  (iRacing wheel %+.0f deg)\r\nTorque direction  : %s",
+        t.carClass[0] ? t.carClass : "-", t.carLockDeg, t.gameSteerDeg, signTxt.c_str());
+    else swprintf(classBuf, 200, L"%s  ->  rotation %.0f deg", ClassName(e.vehClass), e.rotation);
     swprintf(atUs, 32, e.at.usLearned ? L"%.1fdeg" : L"%.1f?", e.at.usOnsetDeg);
     swprintf(atOs, 32, e.at.osLearned ? L"%.1fdeg" : L"%.1f?", e.at.osDeadbandDeg);
     wchar_t b[3072];
     swprintf(b, 3072,
-        L"LMU shared memory : %s\r\n"
-        L"Telemetry rate    : %.0f Hz   (game FFB value %.0f Hz)\r\n"
-        L"In car            : %s   (LMU location %d, data age %.0f ms)\r\n"
+        L"Game              : %s\r\n"
+        L"Telemetry rate    : %.0f Hz   (%s %.0f Hz)\r\n"
+        L"In car            : %s   (location %d, data age %.0f ms)\r\n"
         L"FFB STATE         : %s\r\n"
         L"Car               : %S\r\n"
         L"Speed             : %.0f km/h   Gear %d   RPM %.0f\r\n"
         L"\r\n"
-        L"Car class         : %s  ->  rotation %.0f deg\r\n"
+        L"Car class         : %s\r\n"
         L"Wheel angle       : %+6.1f deg   bump stop %+.2f\r\n"
         L"Force direction   : %s\r\n"
         L"\r\n"
@@ -154,13 +166,13 @@ static void UpdateStatus() {
         L"Clipping          : %.1f%%  %s\r\n"
         L"\r\n"
         L"Recording         : %s",
-        g_tel.Connected() ? L"connected" : L"waiting for Le Mans Ultimate...",
-        g_tel.TelemHz(), g_tel.FfbHz(),
+        gameBuf,
+        g_tel.TelemHz(), ir ? L"steering torque" : L"game FFB value", g_tel.FfbHz(),
         t.onTrack ? L"yes" : L"no", t.optionsLocation, e.dataAgeMs,
         e.reason.c_str(),
         t.car[0] ? t.car : "-",
         t.speedMs * 3.6, t.gear, t.rpm,
-        ClassName(e.vehClass), e.rotation,
+        classBuf,
         e.steerDeg, e.softLock,
         g_calibMsg.empty() ? (g_set.dirSign == 0 ? L"NOT CALIBRATED - click 'Calibrate direction'" : L"calibrated") : g_calibMsg.c_str(),
         e.wheelName.c_str(), e.vjoyStatus.c_str(),
@@ -186,8 +198,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         g_bold = CreateFontW(-15, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
         g_mono = CreateFontW(-13, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
         int y = 10;
-        const wchar_t* headers[] = { L"AC EVO  -  Controls", L"AC EVO  -  FFB Enhancements", L"LMU bridge", L"Rotation per car class" };
-        int hdrAt[] = { 0, 4, 9, 17 };
+        const wchar_t* headers[] = { L"AC EVO  -  Controls", L"AC EVO  -  FFB Enhancements", L"Game bridge", L"Rotation per car class" };
+        int hdrAt[] = { 0, 4, 9, 18 };
         int hi = 0;
         int yLeft = 0, x0 = 0;
         for (int i = 0; i < kNum; ++i) {
@@ -222,7 +234,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         g_chk[4] = Mk(h, L"BUTTON", L"Auto rotation per car class", BS_AUTOCHECKBOX, 20, y, 230, 22, ID_AUTOROT, g_font);
         Mk(h, L"BUTTON", L"Calibrate direction", BS_PUSHBUTTON, 290, y - 3, 180, 27, ID_CALIB, g_font);
         y += 30;
-        g_chk[2] = Mk(h, L"BUTTON", L"Use LMU's own FFB value as base (instead of shaft torque)", BS_AUTOCHECKBOX, 20, y, 480, 22, ID_GAMEFFB, g_font);
+        g_chk[2] = Mk(h, L"BUTTON", L"Use the game's own FFB value as base (instead of shaft torque)", BS_AUTOCHECKBOX, 20, y, 480, 22, ID_GAMEFFB, g_font);
         y += 30;
         Mk(h, L"STATIC", L"Wheel name contains:", 0, 20, y + 3, 150, 20, -1, g_font);
         g_match = Mk(h, L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 175, y, 140, 24, ID_MATCH, g_font);
@@ -237,6 +249,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         g_status = Mk(h, L"STATIC", L"", SS_LEFT, 540, 14, 560, 580, -1, g_mono);
         SendMessageW(g_chk[0], BM_SETCHECK, BST_CHECKED, 0);
         SyncControls();
+        g_tel.SetIrTorqueSign(g_set.irTorqueSign);
         g_tel.Start();
         g_eng.SetSettings(g_set);
         g_eng.Start(h, &g_tel);
@@ -280,7 +293,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case ID_SAVE: SaveSettings(g_set); MessageBeep(MB_OK); break;
         case ID_RESET: {
             Settings d; // tuned defaults, keep bridge/device choices
-            d.refTorqueNm = g_set.refTorqueNm; d.smoothingMs = g_set.smoothingMs; d.invert = g_set.invert;
+            d.refTorqueNm = g_set.refTorqueNm; d.refTorqueIrNm = g_set.refTorqueIrNm; d.irTorqueSign = g_set.irTorqueSign; d.smoothingMs = g_set.smoothingMs; d.invert = g_set.invert;
             d.useGameFfb = g_set.useGameFfb; d.masterLimit = g_set.masterLimit; d.vjoyPassthrough = g_set.vjoyPassthrough;
             d.vjoyId = g_set.vjoyId; d.deviceMatch = g_set.deviceMatch;
             d.centerBoost = g_set.centerBoost; d.prediction = g_set.prediction; d.hsDamping = g_set.hsDamping;
@@ -294,6 +307,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_TIMER: {
+        if (g_tel.IrTorqueSign() != g_set.irTorqueSign) {   // iRacing torque direction learned (or relearning)
+            g_set.irTorqueSign = g_tel.IrTorqueSign();
+            g_eng.SetSettings(g_set);
+            SaveIrTorqueSign(g_set.irTorqueSign);
+        }
         int r = g_eng.TakeCalibResult();
         if (r == 1 || r == -1) {
             g_set.dirSign = r; g_eng.SetSettings(g_set); SaveSettings(g_set);
@@ -334,8 +352,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
     wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
     RegisterClassW(&wc);
-    HWND h = CreateWindowExW(0, L"MyFFB", L"MyFFB  -  AC EVO feel for Le Mans Ultimate",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT, 1120, 1040, nullptr, nullptr, hi, nullptr);
+    HWND h = CreateWindowExW(0, L"MyFFB", L"MyFFB  -  AC EVO feel for Le Mans Ultimate and iRacing",
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT, 1120, 1080, nullptr, nullptr, hi, nullptr);
     ShowWindow(h, show);
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {

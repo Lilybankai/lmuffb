@@ -58,6 +58,7 @@ void Engine::Run() {
     // Interpolation state
     uint64_t lastFrame = 0; int64_t lastRecv = 0;
     double prevBase = 0, curBase = 0, framePeriod = 0.01, lastRawNm = 0;
+    uint64_t lastPhys = 0; int64_t lastPhysRecv = 0; double physPeriod = 0.01;
     double smooth = 0;
     // Effect state (updated per telemetry frame)
     double hpL = 0, hpR = 0, lastVL = 0, lastVR = 0; bool haveLastV = false;
@@ -114,12 +115,17 @@ void Engine::Run() {
         if (haveX) lastX = x;
         double baseRot = std::max(90.0f, s.baseRotation);
         double deg = lastX / 32768.0 * (baseRot / 2);
+        const bool ir = t.sim == Sim::IRacing;
         bool proto = t.vehClass == 0 || t.vehClass == 2 || t.vehClass == 3 || t.vehClass == 4;
         double rot = s.autoRotation ? (proto ? s.rotProto : s.rotGT) : baseRot;
+        // iRacing: steering is passed through 1:1 over the full Pit House range (calibrate vJoy in
+        // iRacing to that range) and iRacing applies each car's lock itself. The bump stop goes at
+        // the car's lock as iRacing reports it.
+        if (ir) rot = (s.autoRotation && t.carLockDeg > 90.f) ? t.carLockDeg : baseRot;
         rot = Clamp(rot, 90.0, baseRot);
         double halfRot = rot / 2;
         if (haveX && vjoy.IsOpen()) {
-            double n = Clamp(deg / halfRot, -1.0, 1.0);
+            double n = Clamp(deg / (ir ? baseRot / 2 : halfRot), -1.0, 1.0);
             vjoy.SetSteering((long)(n * 32767));
         }
         velF += 0.2 * ((deg - lastDeg) / dt - velF);
@@ -144,13 +150,20 @@ void Engine::Run() {
             lastRecv = t.recvQpc; lastFrame = t.frame;
             // 2-sample average: LMU's shaft torque carries a 50 Hz component that flips sign every
             // frame (Nyquist at 100 Hz telemetry). Averaging two frames cancels it (~5 ms delay).
-            prevBase = curBase; curBase = 0.5 * (t.shaftTorqueNm + lastRawNm);
+            // iRacing's 360 Hz samples don't have it, so they're used as they are.
+            prevBase = curBase; curBase = ir ? t.shaftTorqueNm : 0.5 * (t.shaftTorqueNm + lastRawNm);
             lastRawNm = t.shaftTorqueNm;
+        }
+        if (t.physFrame != lastPhys) {
+            // Everything else runs once per full telemetry frame (LMU: every frame; iRacing: 60 Hz).
+            double per = lastPhysRecv ? (t.physQpc - lastPhysRecv) / QpcFreq() : 0.01;
+            physPeriod = Clamp(per, 0.002, 0.1);
+            lastPhysRecv = t.physQpc; lastPhys = t.physFrame;
 
             // Road: high-pass (~5 Hz) of each front tyre's vertical deflection, use L-R difference.
             double vL = t.vertDefl[0], vR = t.vertDefl[1];
             if (haveLastV) {
-                double rc = 1.0 / (2 * PI * 5.0), a = rc / (rc + framePeriod);
+                double rc = 1.0 / (2 * PI * 5.0), a = rc / (rc + physPeriod);
                 hpL = a * (hpL + vL - lastVL);
                 hpR = a * (hpR + vR - lastVR);
             }
@@ -183,7 +196,8 @@ void Engine::Run() {
             // prediction 1: extrapolate cur + slope (no frame lag, slightly noisier)
             double p = Clamp((double)s.prediction, 0.0, 1.0);
             baseNm = prevBase + (curBase - prevBase) * (alpha + p);
-            double refNm = s.autoStrength ? at.RefNm(s.refTorqueNm) : s.refTorqueNm;
+            double manualRef = ir ? s.refTorqueIrNm : s.refTorqueNm;
+            double refNm = s.autoStrength ? at.RefNm(manualRef) : manualRef;
             baseNorm = baseNm / std::max(1.0, refNm);
             // Parked/very slow: LMU's tyres act like a very stiff spring -> scale down to avoid oscillation.
             double park = Clamp(t.speedMs / 5.5, 0.0, 1.0); // full force by ~20 km/h
@@ -207,7 +221,8 @@ void Engine::Run() {
 
         // ---- effects ----
         double speed = t.speedMs;
-        double road = s.road * (roadPrev + (roadTarget - roadPrev) * alpha);
+        double physAlpha = t.valid ? Clamp((now - t.physQpc) / QpcFreq() / physPeriod, 0.0, 1.0) : 1.0;
+        double road = s.road * (roadPrev + (roadTarget - roadPrev) * physAlpha);
 
         bool onCurb = t.surface[0] == 5 || t.surface[1] == 5;
         double curb = 0;
@@ -238,18 +253,24 @@ void Engine::Run() {
         if (gearKick > 0) { audio += s.audio * 0.15 * gearKick; gearKick = std::max(0.0, gearKick - dt / 0.04); }
 
         double total = s.ffbGain * (baseNorm + road + curb + slip + absFx + audio + rfo.vib);
-        if (s.invert) total = -total;
+        // LMU: the Invert tick sets the direction. iRacing: the torque is already in "+ pushes right"
+        // units (learned from cornering), so the calibrated wheel direction is all that's needed.
+        if (ir) total *= s.dirSign;
+        else if (s.invert) total = -total;
         // Oversteer cue is defined in "turns the wheel right" units -> DI via calibrated direction.
         double cueOut = s.dirSign != 0 ? rfo.cueRight * s.dirSign * s.ffbGain : 0.0;
 
         // ---- gating / safety ----
-        bool active = enabled_ && wheel.IsOpen() && t.valid && t.onTrack && age < 0.15;
+        bool active = enabled_ && wheel.IsOpen() && t.valid && t.onTrack && age < 0.15 && !(ir && s.dirSign == 0);
         const wchar_t* reason =
             !enabled_ ? L"'FFB enabled' is unticked" :
             !wheel.IsOpen() ? L"wheel not opened" :
-            !t.valid ? L"no telemetry from LMU yet" :
+            t.sim == Sim::None ? L"waiting for LMU or iRacing" :
+            !t.valid ? L"no telemetry from the game yet" :
+            (ir && s.dirSign == 0) ? L"click 'Calibrate direction' first (needed for iRacing)" :
             !t.onTrack ? L"not in a car" :
-            age >= 0.15 ? L"telemetry not updating (paused / menu?)" : L"sending forces";
+            age >= 0.15 ? L"telemetry not updating (paused / menu?)" :
+            (ir && !t.torqueSignKnown) ? L"effects only - learning iRacing's torque direction, drive some corners" : L"sending forces";
         fade = Clamp(fade + (active ? dt / 0.5 : -dt / 0.25), 0.0, 1.0);
         // Wobble guard: extra damping while the wheel is self-oscillating (decays when it stops).
         wobble = s.wobbleGuard ? at.TickWobble(velF, dt, active) : 0.0;
@@ -322,7 +343,7 @@ void Engine::Run() {
                 rfo.frontSlipDeg, rfo.rearSlipDeg, 0.5 * (t.latGroundVel[2] + t.latGroundVel[3]), rfo.slipDirLearned,
                 rfo.oversteer, rfo.understeer, cueOut, rfo.lock, rfo.spin, rfo.surface, rfo.impact,
                 t.brake, t.throttle, 0.5 * (t.gripFract[0] + t.gripFract[1]), t.frontRideHeight,
-                s.autoStrength ? at.RefNm(s.refTorqueNm) : (double)s.refTorqueNm, at.UsOnsetDeg(), at.OsDeadbandDeg(), wobble);
+                s.autoStrength ? at.RefNm(ir ? s.refTorqueIrNm : s.refTorqueNm) : (double)(ir ? s.refTorqueIrNm : s.refTorqueNm), at.UsOnsetDeg(), at.OsDeadbandDeg(), wobble);
             recT += dt; recLeft -= dt;
             if (recLeft <= 0) { fclose(rec); rec = nullptr; recLeft = 0; }
         }

@@ -1,4 +1,4 @@
-# MyFFB: AC EVO feel for Le Mans Ultimate
+# MyFFB: AC EVO feel for Le Mans Ultimate (and iRacing)
 
 MyFFB reads Le Mans Ultimate's physics from its shared memory (`LMU_Data`). It then builds a new force-feedback signal using the same settings as your AC EVO setup and sends it straight to the MOZA R9. LMU's own FFB is muted by giving the game a virtual vJoy wheel to steer with.
 
@@ -77,6 +77,34 @@ What's learned is saved for each car in `build\autotune.ini`, so the next sessio
 | Wobble guard | Detects the wheel swinging regularly at 3–10 Hz without dying out, adds stability damping in steps, and lets it decay again (halving in about 10 s) | Nothing; always watching |
 | Understeer onset | The front slip angle where steering torque per unit of front load peaks. It only uses the result once the curve is seen to fall at least 10% after the peak. | Corners pushed to the limit |
 | Oversteer threshold | The 90th percentile of rear-minus-front slip in clean corners, plus 0.5° | About 6 s of steady cornering |
+
+## iRacing
+
+MyFFB also works with iRacing. It picks whichever game is running, so there's nothing to switch. The status panel's **Game** line shows which game it found and which iRacing channels it's getting.
+
+### Setup in iRacing
+
+1. Start MyFFB before iRacing, as with LMU.
+2. In iRacing's controls, bind and calibrate **Steering** on the **vJoy Device X axis**. In iRacing, MyFFB passes your wheel through 1:1 over the full **Pit House rotation** (720°), so calibrate it as a 720° wheel. iRacing then applies each car's own steering lock. To check the calibration, compare *Wheel angle* with *iRacing wheel* in the status panel: they should match.
+3. iRacing's own force feedback goes to vJoy and is ignored. Turn it down if you like, but MyFFB doesn't need it.
+4. **Calibrate direction** must have been done once (the same button as for LMU). MyFFB won't send iRacing forces until it has been.
+
+### First drive: torque direction
+
+iRacing doesn't say which way its steering torque pushes. So for the first **5 seconds or so of cornering**, MyFFB sends only the effects (kerbs, road, ABS, engine) and holds the steering force at zero. The status panel shows *Torque direction: NN% learned*. Once it's learned, the steering force fades in and the result is saved (`irTorqueSign` in `myffb.ini`). MyFFB keeps checking while you drive, and if the direction ever looks wrong it mutes the steering force and learns it again.
+
+### What's the same and what's different
+
+| | iRacing |
+|---|---|
+| Steering force | `SteeringWheelTorque_ST`: 6 samples per 60 Hz frame, played out at 360 Hz (one frame, 16.7 ms, behind the sim) |
+| Strength | **iRacing torque reference** slider (20 Nm to start). Auto strength learns each car the same way as in LMU, saved as "iRacing <car>". |
+| Bump stop | At the car's steering lock as iRacing reports it (*car lock* in the status panel) |
+| Road | From suspension movement, since iRacing has no tyre deflection. Adjust the **Road Effects** slider by feel. |
+| Kerbs, grass, gravel | iRacing gives one surface for the whole car, not one per tyre |
+| Impacts | A sudden jump in the car's sideways or fore-aft g, since iRacing has no impact event |
+| ABS, engine, gear kicks | Same as LMU |
+| **Off on iRacing** | Tyre slips, oversteer cue, understeer drop-off, lock-ups, wheelspin, and the understeer and oversteer auto-tuners. All of these need tyre slip, tyre load or wheel speed, which iRacing doesn't publish. |
 
 ## Safety
 

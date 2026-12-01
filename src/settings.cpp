@@ -38,6 +38,8 @@ bool LoadSettings(Settings& s) {
     s.abs            = RdF(f, L"abs", s.abs);
     s.audio          = RdF(f, L"audio", s.audio);
     s.refTorqueNm    = RdF(f, L"refTorqueNm", s.refTorqueNm);
+    s.refTorqueIrNm  = RdF(f, L"refTorqueIrNm", s.refTorqueIrNm);
+    s.irTorqueSign   = (int)RdF(f, L"irTorqueSign", (float)s.irTorqueSign);
     s.smoothingMs    = RdF(f, L"smoothingMs", s.smoothingMs);
     s.centerBoost    = RdF(f, L"centerBoost", s.centerBoost);
     s.prediction     = RdF(f, L"prediction", s.prediction);
@@ -71,6 +73,8 @@ bool LoadSettings(Settings& s) {
     return true;
 }
 
+void SaveIrTorqueSign(int sign) { WrF(SettingsPath(), L"irTorqueSign", (float)sign); }
+
 void SaveSettings(const Settings& s) {
     auto f = SettingsPath();
     WrF(f, L"ffbGain", s.ffbGain);
@@ -84,6 +88,8 @@ void SaveSettings(const Settings& s) {
     WrF(f, L"abs", s.abs);
     WrF(f, L"audio", s.audio);
     WrF(f, L"refTorqueNm", s.refTorqueNm);
+    WrF(f, L"refTorqueIrNm", s.refTorqueIrNm);
+    WrF(f, L"irTorqueSign", (float)s.irTorqueSign);
     WrF(f, L"smoothingMs", s.smoothingMs);
     WrF(f, L"centerBoost", s.centerBoost);
     WrF(f, L"prediction", s.prediction);
