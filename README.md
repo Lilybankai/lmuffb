@@ -99,12 +99,16 @@ iRacing doesn't say which way its steering torque pushes. So for the first **5 s
 |---|---|
 | Steering force | `SteeringWheelTorque_ST`: 6 samples per 60 Hz frame, played out at 360 Hz (one frame, 16.7 ms, behind the sim) |
 | Strength | **iRacing torque reference** slider (20 Nm to start). Auto strength learns each car the same way as in LMU, saved as "iRacing <car>". |
-| Bump stop | At the car's steering lock as iRacing reports it (*car lock* in the status panel) |
+| Bump stop | At the car's steering lock as iRacing reports it (*car lock* in the status panel). `SteeringWheelAngleMax` is the full lock-to-lock. |
 | Road | From suspension movement, since iRacing has no tyre deflection. Adjust the **Road Effects** slider by feel. |
-| Kerbs, grass, gravel | iRacing gives one surface for the whole car, not one per tyre |
+| Kerbs | iRacing's rumble-strip pitch for each tyre. The track surface alone misses most kerbs, which are often tagged asphalt or paint. |
+| Grass, gravel, dirt | iRacing gives one surface for the whole car, not one per tyre |
+| Oversteer cue, understeer drop-off | From the car's sideways speed and yaw rate, at each axle. The front needs the steering ratio, which is learned in roughly the first minute of gentle cornering. Until then, both are off. |
+| Wheelspin | Rear wheel speed from RPM and the RPM per km/h learned in each gear, with the clutch in and off the brakes |
+| Understeer and oversteer auto-tuners | Learn as in LMU. Understeer uses torque alone, because iRacing has no tyre load. |
 | Impacts | A sudden jump in the car's sideways or fore-aft g, since iRacing has no impact event |
 | ABS, engine, gear kicks | Same as LMU |
-| **Off on iRacing** | Tyre slips, oversteer cue, understeer drop-off, lock-ups, wheelspin, and the understeer and oversteer auto-tuners. All of these need tyre slip, tyre load or wheel speed, which iRacing doesn't publish. |
+| **Off on iRacing** | Tyre slips and lock-ups. They need contact-patch slide and front wheel speed, which iRacing doesn't publish. |
 
 ## Safety
 
