@@ -28,6 +28,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "irderive.h"
 #include "telemetry.h"
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
@@ -71,15 +72,6 @@ double ReadVar(const std::vector<char>& row, const Var& v, int idx = 0) {
     case kFloat: { off += 4 * idx; if (off + 4 > row.size()) return 0; float x; memcpy(&x, &row[off], 4); return x; }
     case kDouble: { off += 8 * idx; if (off + 8 > row.size()) return 0; double x; memcpy(&x, &row[off], 8); return x; }
     }
-    return 0;
-}
-
-// iRacing track surface material -> LMU surface code (0 dry, 2 grass, 3 dirt, 4 gravel, 5 kerb).
-unsigned char SurfaceCode(int m) {
-    if (m >= 11 && m <= 14) return 5;                        // Rumble1-4
-    if ((m >= 15 && m <= 18) || m == 27) return 2;           // Grass1-4, Astroturf
-    if (m == 7 || m == 8 || (m >= 19 && m <= 23)) return 3;  // RacingDirt, Dirt1-4, Sand
-    if (m == 24 || m == 25) return 4;                        // Gravel1-2
     return 0;
 }
 
@@ -135,7 +127,8 @@ bool Telemetry::RunIRacing() {
     // var layout
     std::string layoutKey;
     Var vTime, vOnTrack, vReplay, vSpeed, vRpm, vGear, vThr, vBrk, vAbs, vTq, vTqST, vPct, vAng, vAngMax,
-        vSurf, vLat, vLon, vShock[4];
+        vSurf, vLat, vLon, vShock[4], vVx, vVy, vYaw, vClutch, vRumble[4];
+    IrDerive derive;
     std::vector<char> row;
     int lastTick = -1;
     // session info
@@ -177,7 +170,9 @@ bool Telemetry::RunIRacing() {
         if (key != layoutKey) {
             if (!inMap(h.varHeaderOffset, (long long)h.numVars * sizeof(IrVarHeader))) continue;
             Var* all[] = { &vTime, &vOnTrack, &vReplay, &vSpeed, &vRpm, &vGear, &vThr, &vBrk, &vAbs, &vTq, &vTqST, &vPct,
-                           &vAng, &vAngMax, &vSurf, &vLat, &vLon, &vShock[0], &vShock[1], &vShock[2], &vShock[3] };
+                           &vAng, &vAngMax, &vSurf, &vLat, &vLon, &vShock[0], &vShock[1], &vShock[2], &vShock[3],
+                           &vVx, &vVy, &vYaw, &vClutch,
+                           &vRumble[0], &vRumble[1], &vRumble[2], &vRumble[3] };
             for (Var* v : all) *v = Var();
             struct { const char* name; Var* v; } want[] = {
                 { "SessionTime", &vTime }, { "IsOnTrack", &vOnTrack }, { "IsReplayPlaying", &vReplay },
@@ -186,6 +181,9 @@ bool Telemetry::RunIRacing() {
                 { "SteeringWheelPctTorqueSign", &vPct }, { "SteeringWheelAngle", &vAng }, { "SteeringWheelAngleMax", &vAngMax },
                 { "PlayerTrackSurfaceMaterial", &vSurf }, { "LatAccel", &vLat }, { "LongAccel", &vLon },
                 { "LFshockDefl", &vShock[0] }, { "RFshockDefl", &vShock[1] }, { "LRshockDefl", &vShock[2] }, { "RRshockDefl", &vShock[3] },
+                { "VelocityX", &vVx }, { "VelocityY", &vVy }, { "YawRate", &vYaw }, { "Clutch", &vClutch },
+                { "TireLF_RumblePitch", &vRumble[0] }, { "TireRF_RumblePitch", &vRumble[1] },
+                { "TireLR_RumblePitch", &vRumble[2] }, { "TireRR_RumblePitch", &vRumble[3] },
             };
             const auto* vh = (const IrVarHeader*)(base + h.varHeaderOffset);
             for (int i = 0; i < h.numVars; ++i) {
@@ -229,6 +227,7 @@ bool Telemetry::RunIRacing() {
                 if (!carName.empty()) {
                     // Prefixed so auto-tune's per-car memory never mixes an iRacing car with an LMU one.
                     std::string c = "iRacing " + carName;
+                    if (strncmp(s.car, c.c_str(), sizeof(s.car)) != 0) derive.Reset();   // learned per car
                     strncpy_s(s.car, c.c_str(), _TRUNCATE);
                 }
                 strncpy_s(s.carClass, carClass.c_str(), _TRUNCATE);
@@ -297,16 +296,25 @@ bool Telemetry::RunIRacing() {
             s.absActive = ReadVar(row, vAbs) > 0.5;
             s.gameFfbTorque = (float)(ReadVar(row, vPct) * sign);
             s.gameSteerDeg = (float)angRight;
-            // SteeringWheelAngleMax read as the half-lock (Apex's reading). If that's wrong the lock
-            // comes out too big, which only leaves the bump stop off; never the other way round.
+            // SteeringWheelAngleMax is the car's FULL lock-to-lock. Measured 2026-12-01 (CTS-V, 17.66 rad):
+            // at full lock the steering angle stopped at exactly +-8.83 rad, half of it. Reading it as
+            // the half-lock (as before) doubled the lock to ~2000 deg, so the bump stop never engaged.
             double maxRad = ReadVar(row, vAngMax);
-            s.carLockDeg = maxRad > 0.5 ? (float)(2.0 * maxRad * RAD2DEG) : 0.f;
+            s.carLockDeg = maxRad > 0.5 ? (float)(maxRad * RAD2DEG) : 0.f;
             s.physSteerRangeDeg = s.carLockDeg;
             // Road feel: suspension movement stands in for LMU's tyre deflection (the engine high-passes
             // it and uses the left-right difference). Scaled down: the shocks travel further than a tyre squashes.
             for (int w = 0; w < 4; ++w) s.vertDefl[w] = vShock[w].ok() ? 0.5 * ReadVar(row, vShock[w]) : 0.0;
-            unsigned char surf = vSurf.ok() ? SurfaceCode((int)ReadVar(row, vSurf)) : 0;
-            for (int w = 0; w < 4; ++w) s.surface[w] = surf;
+            // Slip angles, driven-wheel speed and kerbs: derived (irderive.h), since iRacing doesn't publish them.
+            IrFrame f;
+            f.vx = ReadVar(row, vVx); f.vy = ReadVar(row, vVy); f.yawRate = ReadVar(row, vYaw);
+            f.steerRad = ReadVar(row, vAng); f.speed = speed; f.latAccel = ReadVar(row, vLat);
+            f.throttle = s.throttle; f.brake = s.brake; f.clutch = vClutch.ok() ? ReadVar(row, vClutch) : 1.0;
+            f.rpm = s.rpm; f.gear = s.gear;
+            f.material = vSurf.ok() ? (int)ReadVar(row, vSurf) : 0;
+            for (int w = 0; w < 4; ++w) f.rumble[w] = ReadVar(row, vRumble[w]);
+            if (!vVx.ok() || !vVy.ok() || !vYaw.ok()) f.vx = f.vy = f.yawRate = 0;   // nothing to derive slip from
+            derive.Frame(f, period, s);
             // Impacts: no impact event in iRacing; a sudden jump in horizontal g within one frame is a hit.
             double lat = ReadVar(row, vLat), lon = ReadVar(row, vLon);
             if (haveAcc && onTrack) {

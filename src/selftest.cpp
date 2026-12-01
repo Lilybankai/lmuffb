@@ -9,6 +9,8 @@
 #include <vector>
 #include "apex.h"
 #include "direction.h"
+#include "irderive.h"
+#include "realfeel.h"
 #include "json.h"
 #include "settings.h"
 
@@ -188,6 +190,70 @@ void TestJson() {
     n.Begin().Begin("a").Int("x", 1).End().BeginArr("l").Begin().Int("y", 2).End().Begin().End().EndArr().End();
     Check(n.Text() == "{\"a\":{\"x\":1},\"l\":[{\"y\":2},{}]}", "nested writer: " + n.Text());
 }
+
+// iRacing stand-ins (irderive.h): synthetic frames with a known steering ratio and gearing.
+void TestIrDerive() {
+    Out("--- iRacing derived channels ---");
+    const double L = IrDerive::kWheelbaseM, ratio = 15.0, b = L / 2;
+    Check(IrDerive::SurfaceCode(26) == 2 && IrDerive::SurfaceCode(27) == 2 && IrDerive::SurfaceCode(15) == 2, "grass, grasscrete, astroturf -> grass");
+    Check(IrDerive::SurfaceCode(12) == 5 && IrDerive::SurfaceCode(24) == 4 && IrDerive::SurfaceCode(20) == 3, "rumble -> kerb, gravel, dirt");
+    Check(IrDerive::SurfaceCode(1) == 0 && IrDerive::SurfaceCode(9) == 0 && IrDerive::SurfaceCode(-1) == 0, "asphalt, paint, not-in-world -> asphalt");
+
+    IrDerive d; TelemSnap s; s.sim = Sim::IRacing;
+    IrFrame f; f.material = 1; f.rumble[0] = 60;
+    d.Frame(f, 1.0 / 60, s);
+    Check(s.surface[0] == 5 && s.surface[1] == 0 && s.surface[2] == 0, "rumble pitch on the LF only: LF is on a kerb, RF is not (material says asphalt)");
+
+    // A left turn built from each axle's sideways speed (body frame, + = left). frontGrip 1 = the front
+    // axle goes exactly where the wheels point; < 1 = it runs wide. tailOut > 0 = the rear axle slides
+    // right, out of the left-hander. Yaw and the centre's sideways speed follow from the two axles.
+    auto turn = [&](double vx, double steer, double frontGrip, double tailOut) {
+        IrFrame k; k.vx = vx; k.speed = vx; k.steerRad = steer; k.material = 1;
+        double vyf = frontGrip * vx * tan(steer / ratio), vyr = -tailOut;
+        k.yawRate = (vyf - vyr) / L;
+        k.vy = vyr + k.yawRate * b;
+        k.latAccel = k.vx * k.yawRate;
+        return k;
+    };
+    Check(s.latGroundVel[0] == 0 && s.latGroundVel[2] == 0, "slip channels stay at zero before the steering ratio is learned");
+    for (int i = 0; i < 299; ++i) d.Frame(turn(25, 0.15, 1.0, 0), 1.0 / 60, s);
+    Check(!d.RatioKnown(), "299 gentle-corner frames: ratio not yet trusted");
+    d.Frame(turn(25, 0.15, 1.0, 0), 1.0 / 60, s);
+    Check(d.RatioKnown() && fabs(d.RatioTimesWheelbase() - ratio * L) < 0.5, F("ratio x wheelbase learned: %.2f (want %.2f)", d.RatioTimesWheelbase(), ratio * L));
+    IrFrame hi = turn(25, 0.6, 1.0, 0); hi.latAccel = 15;   // high g: must not be learned from
+    for (int i = 0; i < 400; ++i) d.Frame(hi, 1.0 / 60, s);
+    Check(fabs(d.RatioTimesWheelbase() - ratio * L) < 0.5, "high-g frames don't move the learned ratio");
+
+    RealFeel rf;
+    d.Frame(turn(30, 0.8, 1.0, 0), 1.0 / 60, s); rf.OnFrame(s, -40);
+    Check(fabs(s.latGroundVel[0]) < 0.05 && fabs(s.latGroundVel[2]) < 0.05, F("zero-slip turn: front %.3f rear %.3f m/s sideways", s.latGroundVel[0], s.latGroundVel[2]));
+    d.Frame(turn(30, 0.8, 1.0, 3.0), 1.0 / 60, s); rf.OnFrame(s, -40);
+    Check(rf.RearSA() > rf.FrontSA() + 4, F("tail sliding out: rear slip %.1f deg > front %.1f deg (oversteer)", rf.RearSA(), rf.FrontSA()));
+    d.Frame(turn(30, 1.2, 0.5, 0), 1.0 / 60, s); rf.OnFrame(s, -60);
+    Check(rf.FrontSA() > rf.RearSA() + 1 && rf.FrontSA() > 1.0, F("car turning half as much as steered: front slip %.1f deg > rear %.1f (understeer)", rf.FrontSA(), rf.RearSA()));
+
+    // Gearing: 148 rpm per m/s in 3rd, learned with the clutch in.
+    IrDerive g; TelemSnap gs; gs.sim = Sim::IRacing;
+    auto drive = [&](double vx, double slip, double clutch, double brake) {
+        IrFrame k; k.vx = vx; k.speed = vx; k.gear = 3; k.rpm = 148 * vx * (1 + slip); k.throttle = brake > 0 ? 0 : 0.6;
+        k.clutch = clutch; k.brake = brake; k.material = 1; return k;
+    };
+    for (int i = 0; i < 160; ++i) g.Frame(drive(30, 0, 1, 0), 1.0 / 60, gs);
+    Check(fabs(g.GearRpmPerMs(3) - 148) < 0.5, F("3rd gear learned: %.1f rpm per m/s", g.GearRpmPerMs(3)));
+    g.Frame(drive(30, 0.30, 1, 0), 1.0 / 60, gs);
+    gs.throttle = 0.6; gs.speedMs = 30;   // the reader sets these, not IrDerive
+    RealFeel sp; sp.OnFrame(gs, 0);
+    Settings st;
+    RealFeelOut o = sp.Tick(st, 0.001);
+    Check(o.spin > 0.3, F("rear wheels 30%% faster than the car: wheelspin %.2f", o.spin));
+    g.Frame(drive(30, 0.30, 0.4, 0), 1.0 / 60, gs);
+    Check(gs.radiusM[2] == 0, "clutch slipping: no wheel speed (not counted as wheelspin)");
+    g.Frame(drive(30, -0.4, 1, 0.8), 1.0 / 60, gs);
+    Check(gs.radiusM[2] == 0, "on the brakes: no wheel speed (front lock-ups aren't visible in iRacing)");
+    IrFrame sh = drive(30, 0.3, 1, 0); sh.gear = 4;
+    g.Frame(sh, 1.0 / 60, gs);
+    Check(gs.radiusM[2] == 0, "just shifted: no wheel speed for the next 0.3 s");
+}
 } // namespace
 
 int RunSelfTest() {
@@ -198,6 +264,7 @@ int RunSelfTest() {
     TestDirection();
     TestIniMigration(root);
     TestJson();
+    TestIrDerive();
     RemoveDirectoryW(root.c_str());
     Out(F("%d passed, %d failed", g_pass, g_fail));
     return g_fail ? 1 : 0;

@@ -18,7 +18,7 @@ call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul || exit /b 1
 if not exist build mkdir build
 cl /nologo /std:c++17 /O2 /EHsc /W3 /MT /DUNICODE /D_UNICODE /DNOMINMAX ^
    /I"%LMU_SDK%" ^
-   src\main.cpp src\engine.cpp src\telemetry.cpp src\wheel.cpp src\vjoy.cpp src\settings.cpp src\realfeel.cpp src\autotune.cpp src\iracing.cpp ^
+   src\main.cpp src\engine.cpp src\telemetry.cpp src\wheel.cpp src\vjoy.cpp src\settings.cpp src\realfeel.cpp src\autotune.cpp src\iracing.cpp src\irderive.cpp ^
    src\json.cpp src\apex.cpp src\selftest.cpp ^
    /Fo:build\ /Fe:build\MyFFB.exe ^
    /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib comctl32.lib dinput8.lib dxguid.lib winmm.lib ole32.lib shell32.lib
