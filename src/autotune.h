@@ -28,6 +28,11 @@ public:
 
     // current values (fall back to defaults until learned)
     double RefNm(double manual) const { return refLearned_ ? refNm_ : manual; }
+    bool RefLearned() const { return refLearned_; }
+    // Pre-gain level the car's p98 torque is mapped to. 1.9 reproduces the hand-tuned
+    // 40 Nm reference on the McLaren GT3 (measured p98 = 75.6 Nm in the 2026-11-29 log)
+    // that the driver approved, so every other car is scaled to feel equally strong (LMU).
+    static constexpr double kPeakNorm = 1.9;
     double UsOnsetDeg() const { return usOnset_; }
     double OsDeadbandDeg() const { return osDeadband_; }
     int SlipDir() const { return slipDir_; }

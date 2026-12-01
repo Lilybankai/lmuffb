@@ -38,5 +38,8 @@ static const SliderDef kSliders[] = {
     { L"Wheelspin",             &Settings::wheelspin,      0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
     { L"Surface texture",       &Settings::surfaceFx,      0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
     { L"Impacts",               &Settings::impacts,        0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
+    // --- iRacing only ---
+    { L"iRacing latency compensation", &Settings::irLead,  0.f, 1.f,  0.05f, L"%.0f%%", 100.f },
+    { L"iRacing road & tyre detail",   &Settings::irDetail, 0.f, 2.f, 0.05f, L"%.0f%%", 100.f },
 };
 static const int kNum = sizeof(kSliders) / sizeof(kSliders[0]);

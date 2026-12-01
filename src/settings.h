@@ -63,6 +63,9 @@ struct Settings {
     // iRacing: which way SteeringWheelTorque pushes, learned from cornering (0 = not learned yet).
     // +1 = positive torque pushes the wheel right.
     int   irTorqueSign  = 0;
+    // iRacing only (irlead.h, engine.cpp):
+    float irLead   = 1.0f;   // latency compensation: 0 = play the torque a frame late (old), 1 = full lead
+    float irDetail = 1.0f;   // road and tyre detail above 6 Hz: 1 = as iRacing sends it, 0 = body only
     std::wstring deviceMatch = L"MOZA";
     std::wstring deviceGuid;     // DirectInput instance GUID "{...}" of the chosen wheel; empty = use deviceMatch
 };

@@ -91,24 +91,24 @@ MyFFB also works with iRacing. It picks whichever game is running, so there's no
 
 ### First drive: torque direction
 
-iRacing doesn't say which way its steering torque pushes. So for the first **5 seconds or so of cornering**, MyFFB sends only the effects (kerbs, road, ABS, engine) and holds the steering force at zero. The status panel shows *Torque direction: NN% learned*. Once it's learned, the steering force fades in and the result is saved (`irTorqueSign` in `myffb.ini`). MyFFB keeps checking while you drive, and if the direction ever looks wrong it mutes the steering force and learns it again.
+iRacing doesn't say which way its steering torque pushes. So for the first **5 seconds or so of cornering**, MyFFB sends only the effects (kerbs, ABS) and holds the steering force at zero. The status panel shows *Torque direction: NN% learned*. Once it's learned, the steering force fades in and the result is saved (`irTorqueSign` in `myffb.ini`). MyFFB keeps checking while you drive, and if the direction ever looks wrong it mutes the steering force and learns it again.
 
 ### What's the same and what's different
 
 | | iRacing |
 |---|---|
-| Steering force | `SteeringWheelTorque_ST`: 6 samples per 60 Hz frame, played out at 360 Hz (one frame, 16.7 ms, behind the sim) |
-| Strength | **iRacing torque reference** slider (20 Nm to start). Auto strength learns each car the same way as in LMU, saved as "iRacing <car>". |
+| Steering force | `SteeringWheelTorque_ST`: 6 samples per 60 Hz frame, played out at 360 Hz. Played as they arrive they're one frame (16.7 ms) behind the sim; **iRacing latency compensation** predicts across that frame and removes about 8–12 ms of it (see [docs/iracing-lead.md](docs/iracing-lead.md)). 0% = the old playout. |
+| Road and tyre detail | **iRacing road & tyre detail** scales everything above 6 Hz in iRacing's own torque (100% = as iRacing sends it); the weight below 6 Hz is untouched |
+| Strength | **iRacing torque reference** slider (20 Nm to start). With auto strength, each car's peak torque (p98) lands just under the **Output limit** at about 80% FFB gain, so only the very top is squeezed (LMU's auto strength puts the peak well past it). Saved as "iRacing <car>". |
 | Bump stop | At the car's steering lock as iRacing reports it (*car lock* in the status panel). `SteeringWheelAngleMax` is the full lock-to-lock. |
-| Road | From suspension movement, since iRacing has no tyre deflection. Adjust the **Road Effects** slider by feel. |
 | Kerbs | iRacing's rumble-strip pitch for each tyre. The track surface alone misses most kerbs, which are often tagged asphalt or paint. |
 | Grass, gravel, dirt | iRacing gives one surface for the whole car, not one per tyre |
 | Oversteer cue, understeer drop-off | From the car's sideways speed and yaw rate, at each axle. The front needs the steering ratio, which is learned in roughly the first minute of gentle cornering. Until then, both are off. |
 | Wheelspin | Rear wheel speed from RPM and the RPM per km/h learned in each gear, with the clutch in and off the brakes |
 | Understeer and oversteer auto-tuners | Learn as in LMU. Understeer uses torque alone, because iRacing has no tyre load. |
 | Impacts | A sudden jump in the car's sideways or fore-aft g, since iRacing has no impact event |
-| ABS, engine, gear kicks | Same as LMU |
-| **Off on iRacing** | Tyre slips and lock-ups. They need contact-patch slide and front wheel speed, which iRacing doesn't publish. |
+| ABS | Same as LMU |
+| **Off on iRacing** | Tyre slips and lock-ups (they need contact-patch slide and front wheel speed, which iRacing doesn't publish). Road effects, engine and gear kicks, Extra smoothing and Center boost (iRacing's own torque already carries the road, and the others only blur or delay it). |
 
 ## Safety
 

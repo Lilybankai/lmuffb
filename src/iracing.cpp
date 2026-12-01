@@ -13,8 +13,10 @@
 // the row we copy can be overwritten mid-copy (re-check its tickCount).
 //
 // Steering torque: SteeringWheelTorque_ST holds 6 samples per 60 Hz frame (360 Hz). They are
-// played out one by one over the following frame, so the engine sees a 360 Hz torque signal,
-// one frame (16.7 ms) behind the sim. Without _ST, the 60 Hz SteeringWheelTorque is used.
+// played out one by one over the following frame, so the engine sees a 360 Hz torque signal.
+// Played as they are, that is one frame (16.7 ms) behind the sim; IrLead (irlead.h) predicts
+// across that frame so most of the delay is gone (Settings::irLead, 0 = the old playout).
+// Without _ST, the 60 Hz SteeringWheelTorque is used, with no lead.
 //
 // Torque direction: iRacing doesn't document which way + pushes. Getting it wrong would push the
 // wheel away from centre, so the base torque is held at zero until the direction is learned from
@@ -28,6 +30,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "irlead.h"
 #include "irderive.h"
 #include "telemetry.h"
 
@@ -129,6 +132,7 @@ bool Telemetry::RunIRacing() {
     Var vTime, vOnTrack, vReplay, vSpeed, vRpm, vGear, vThr, vBrk, vAbs, vTq, vTqST, vPct, vAng, vAngMax,
         vSurf, vLat, vLon, vShock[4], vVx, vVy, vYaw, vClutch, vRumble[4];
     IrDerive derive;
+    IrLead lead; bool leadFed = false, leadPrev = false; double leadSteer = 0, leadLon = 0;
     std::vector<char> row;
     int lastTick = -1;
     // session info
@@ -227,7 +231,7 @@ bool Telemetry::RunIRacing() {
                 if (!carName.empty()) {
                     // Prefixed so auto-tune's per-car memory never mixes an iRacing car with an LMU one.
                     std::string c = "iRacing " + carName;
-                    if (strncmp(s.car, c.c_str(), sizeof(s.car)) != 0) derive.Reset();   // learned per car
+                    if (strncmp(s.car, c.c_str(), sizeof(s.car)) != 0) { derive.Reset(); lead.Reset(); }   // learned per car
                     strncpy_s(s.car, c.c_str(), _TRUNCATE);
                 }
                 strncpy_s(s.carClass, carClass.c_str(), _TRUNCATE);
@@ -282,6 +286,22 @@ bool Telemetry::RunIRacing() {
             s.signLearn = sign != 0 ? 1.f : std::min(1.f, votes / 300.f);
             for (int i = 0; i < nSamples; ++i) samples[i] *= sign;  // 0 while unknown -> no base torque
 
+            // ---- lead: learn this frame, predict across the next one (irlead.h) ----
+            {
+                double steer = -ReadVar(row, vAng);     // rad, + = right (same frame as the signed torque)
+                double lon = ReadVar(row, vLon);
+                leadFed = onTrack && sign != 0 && nSamples == IrLead::kSub;
+                if (!leadFed) { lead.Reset(); leadPrev = false; }
+                else {
+                    double aux[IrLead::kAux] = {
+                        steer, leadPrev ? (steer - leadSteer) / period : 0.0,
+                        vVy.ok() ? ReadVar(row, vVy) : 0.0, leadPrev ? (lon - leadLon) / period : 0.0 };
+                    lead.Frame(samples, nSamples, aux);
+                    leadPrev = true;
+                }
+                leadSteer = steer; leadLon = lon;
+            }
+
             ++physFrame;
             s.valid = true;
             s.onTrack = onTrack;
@@ -334,7 +354,7 @@ bool Telemetry::RunIRacing() {
             due = Clamp(due, 1, nSamples);
             if (due > played || newRow) {
                 ++played;   // one at a time, in order: a late wake-up doesn't drop a sample
-                s.shaftTorqueNm = samples[played - 1];
+                s.shaftTorqueNm = leadFed ? lead.Play(played - 1, irLead_, 5.0) : samples[played - 1];
                 ++frame; ++torqueCount; s.frame = frame; s.recvQpc = now;
                 Publish(s);
             }

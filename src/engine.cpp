@@ -64,7 +64,7 @@ void Engine::Run() {
     uint64_t lastFrame = 0; int64_t lastRecv = 0;
     double prevBase = 0, curBase = 0, framePeriod = 0.01, lastRawNm = 0;
     uint64_t lastPhys = 0; int64_t lastPhysRecv = 0; double physPeriod = 0.01;
-    double smooth = 0;
+    double smooth = 0, irBody = 0;
     // Effect state (updated per telemetry frame)
     double hpL = 0, hpR = 0, lastVL = 0, lastVR = 0; bool haveLastV = false;
     double roadTarget = 0, roadPrev = 0;
@@ -90,6 +90,7 @@ void Engine::Run() {
         } else Sleep(1);
 
         Settings s = GetSettings();
+        tel_->SetIrLead(s.irLead);
         int64_t tickNow = Qpc();
         const double dt = Clamp((tickNow - lastTick) / QpcFreq(), 0.0005, 0.005);
         lastTick = tickNow;
@@ -204,6 +205,12 @@ void Engine::Run() {
         double alpha = Clamp(age / framePeriod, 0.0, 1.0);
 
         // ---- base torque ----
+        const double irLim = Clamp((double)s.masterLimit, 0.05, 1.0);
+        const bool irPeakFit = ir && !s.useGameFfb && s.autoStrength && at.RefLearned();
+        // iRacing auto strength maps the car's p98 torque to kIrPeakNorm x Output limit before gain,
+        // so at ~80% gain the peak lands just under the limit (LMU: p98 -> 1.9, tuned on the GT3).
+        static const double kIrPeakNorm = 1.25;
+        const double fxScale = irPeakFit ? irLim * kIrPeakNorm / AutoTune::kPeakNorm : 1.0;
         double baseNm, baseNorm;
         if (s.useGameFfb) { baseNm = t.gameFfbTorque; baseNorm = t.gameFfbTorque; }
         else {
@@ -213,18 +220,29 @@ void Engine::Run() {
             baseNm = prevBase + (curBase - prevBase) * (alpha + p);
             double manualRef = ir ? s.refTorqueIrNm : s.refTorqueNm;
             double refNm = s.autoStrength ? at.RefNm(manualRef) : manualRef;
+            // iRacing + auto strength: the car's peak torque (p98) lands near the Output limit
+            // instead of ~3x past it, so only the top of the range is squeezed and the weight keeps
+            // building through a corner. LMU keeps the 1.9 it was tuned with.
+            if (irPeakFit) refNm *= AutoTune::kPeakNorm / (irLim * kIrPeakNorm);
+            // iRacing: split at 6 Hz into body (weight) and road/tyre detail, and scale the detail.
+            if (ir) {
+                irBody += (1.0 - exp(-2.0 * PI * 6.0 * dt)) * (baseNm - irBody);
+                baseNm = irBody + s.irDetail * (baseNm - irBody);
+            }
             baseNorm = baseNm / std::max(1.0, refNm);
             // Parked/very slow: LMU's tyres act like a very stiff spring -> scale down to avoid oscillation.
             double park = Clamp(t.speedMs / 5.5, 0.0, 1.0); // full force by ~20 km/h
             baseNorm *= s.parkingForce + (1.0 - s.parkingForce) * park;
         }
-        if (s.smoothingMs > 0.5f) {
+        // Extra smoothing and centre boost are LMU tools: in iRacing they only delay or blur the
+        // (already lead-corrected) torque.
+        if (!ir && s.smoothingMs > 0.5f) {
             double a = dt / (s.smoothingMs / 1000.0 + dt);
             smooth += a * (baseNorm - smooth);
             baseNorm = smooth;
         } else smooth = baseNorm;
         // Center boost: smooth "minimum force" so small torques near centre aren't lost.
-        if (s.centerBoost > 0.f) {
+        if (!ir && s.centerBoost > 0.f) {
             double b = Clamp((double)s.centerBoost, 0.0, 0.5);
             baseNorm = baseNorm * (1.0 - b) + b * tanh(baseNorm / 0.12); // wide knee: no notch at centre
         }
@@ -237,7 +255,9 @@ void Engine::Run() {
         // ---- effects ----
         double speed = t.speedMs;
         double physAlpha = t.valid ? Clamp((now - t.physQpc) / QpcFreq() / physPeriod, 0.0, 1.0) : 1.0;
-        double road = s.road * (roadPrev + (roadTarget - roadPrev) * physAlpha);
+        // Road (shock-based) is LMU only: iRacing's own torque already carries the road, and the
+        // 60 Hz shocks turned into a buzz twice the size of the real centre force (2026-12-01).
+        double road = ir ? 0.0 : s.road * (roadPrev + (roadTarget - roadPrev) * physAlpha);
 
         bool onCurb = t.surface[0] == 5 || t.surface[1] == 5;
         double curb = 0;
@@ -266,13 +286,16 @@ void Engine::Run() {
             audio = s.audio * 0.012 * (0.5 + 0.5 * load) * sin(phEng);
         }
         if (gearKick > 0) { audio += s.audio * 0.15 * gearKick; gearKick = std::max(0.0, gearKick - dt / 0.04); }
+        if (ir) audio = 0;   // engine buzz and gear kick: LMU only
 
-        double total = s.ffbGain * (baseNorm + road + curb + slip + absFx + audio + rfo.vib);
+        // With the iRacing peak fit the base sits lower (peak at the limit, not 1.9), so the effects
+        // are scaled by the same factor to keep their balance against the car's torque.
+        double total = s.ffbGain * (baseNorm + fxScale * (road + curb + slip + absFx + audio + rfo.vib));
         // Both games: the torque is in "+ pushes right" units (LMU natively, iRacing learned from
         // cornering), so DI force = total * dirSign; Invert is an extra flip. 0 until calibrated.
         total = GameForceToDI(total, s.dirSign, s.invert);
         // Oversteer cue is defined in "turns the wheel right" units -> DI via calibrated direction.
-        double cueOut = s.dirSign != 0 ? rfo.cueRight * s.dirSign * s.ffbGain : 0.0;
+        double cueOut = s.dirSign != 0 ? rfo.cueRight * s.dirSign * s.ffbGain * fxScale : 0.0;
 
         // ---- gating / safety ----
         bool active = enabled_ && wheel.IsOpen() && s.dirSign != 0 && t.valid && t.onTrack && age < 0.15;

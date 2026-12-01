@@ -2,6 +2,7 @@
 // Apex JSON helpers. Prints one line per check to stdout; exit code 0 = all passed.
 // Uses a throwaway folder under %TEMP%; never touches the real settings.
 #include <windows.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -10,6 +11,7 @@
 #include "apex.h"
 #include "direction.h"
 #include "irderive.h"
+#include "irlead.h"
 #include "realfeel.h"
 #include "json.h"
 #include "settings.h"
@@ -254,6 +256,35 @@ void TestIrDerive() {
     g.Frame(sh, 1.0 / 60, gs);
     Check(gs.radiusM[2] == 0, "just shifted: no wheel speed for the next 0.3 s");
 }
+
+void TestIrLead() {
+    Out("-- iRacing torque lead");
+    const double PI = 3.14159265358979;
+    auto x = [&](long long tick) { return 5.0 * sin(2 * PI * 1.5 * tick / 360.0) + 2.0 * sin(2 * PI * 0.4 * tick / 360.0); };
+    IrLead lead, off;
+    double errLead = 0, errOld = 0, maxStep = 0; int n = 0; bool offExact = true;
+    for (int f = 0; f < 1200; ++f) {   // 20 s of 60 Hz frames
+        double smp[6]; for (int i = 0; i < 6; ++i) smp[i] = x(6LL * f + i);
+        double aux[IrLead::kAux] = {};
+        lead.Frame(smp, 6, aux); off.Frame(smp, 6, aux);
+        for (int k = 0; k < 6; ++k) {
+            double p = lead.Play(k, 1.0, 5.0), o = off.Play(k, 0.0, 5.0);
+            if (o != smp[k]) offExact = false;
+            if (f >= 1080) { double t = x(6LL * f + k + 6); errLead += (p - t) * (p - t); errOld += (o - t) * (o - t); ++n; }
+        }
+    }
+    errLead = sqrt(errLead / n); errOld = sqrt(errOld / n);
+    Check(offExact, "amount 0: plays the samples exactly as before");
+    Check(errLead < 0.5 * errOld, F("amount 1: error vs the torque one frame later %.3f Nm, old playout %.3f Nm (less than half)", errLead, errOld));
+    // a wild sample can't drag the output more than the 5 Nm clamp away from the real torque
+    double spike[6] = { 0, 0, 0, 0, 0, 40 }, aux[IrLead::kAux] = {};
+    lead.Frame(spike, 6, aux);
+    for (int k = 0; k < 6; ++k) maxStep = std::max(maxStep, fabs(lead.Play(k, 1.0, 5.0) - spike[k]));
+    Check(maxStep <= 5.0 + 1e-9, F("after a 40 Nm spike the correction stays within 5 Nm (%.2f)", maxStep));
+    IrLead one; double s1[1] = { 3.0 };
+    one.Frame(s1, 1, aux);
+    Check(!one.Ready(), "no 360 Hz samples: no lead");
+}
 } // namespace
 
 int RunSelfTest() {
@@ -265,6 +296,7 @@ int RunSelfTest() {
     TestIniMigration(root);
     TestJson();
     TestIrDerive();
+    TestIrLead();
     RemoveDirectoryW(root.c_str());
     Out(F("%d passed, %d failed", g_pass, g_fail));
     return g_fail ? 1 : 0;

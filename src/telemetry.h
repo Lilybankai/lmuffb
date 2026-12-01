@@ -67,6 +67,8 @@ public:
     // iRacing torque direction: +1/-1 learned, 0 unknown. Seeded from settings at start; main saves changes.
     void SetIrTorqueSign(int s) { irSign_ = s; }
     int  IrTorqueSign() const { return irSign_; }
+    // iRacing latency compensation amount (Settings::irLead), read by the playout (irlead.h).
+    void SetIrLead(double a) { irLead_ = a; }
 private:
     void Run();
     bool RunLmu();       // returns when LMU goes away (false = LMU not running)
@@ -78,6 +80,7 @@ private:
     std::atomic<bool> connected_{false};
     std::atomic<int> sim_{0};
     std::atomic<int> irSign_{0};
+    std::atomic<double> irLead_{1.0};
     std::atomic<double> telemHz_{0}, ffbHz_{0};
     std::mutex m_;
     TelemSnap snap_;
