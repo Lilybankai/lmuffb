@@ -39,11 +39,11 @@ The R9 stays at a fixed **720°** in Pit House: set both the max steering angle 
 - **GT3 / GTE:** 400° (default)
 - **Hypercar / LMP2 / LMP3:** 360° (default)
 
-A software **bump stop** holds the wheel at that point. Click **Calibrate direction** once, with your hands off the wheel and the car stationary, so MyFFB knows which way the R9 pushes. The result is saved.
+A software **bump stop** holds the wheel at that point. Click **Calibrate direction** once, with your hands off the wheel and the car stationary, so MyFFB knows which way the R9 pushes. The result is saved. **No forces are sent in either game until this has been done.**
 
 If you change the Pit House rotation, set **Pit House rotation** in MyFFB to the same value, or the angles will be wrong.
    - LMU's FFB now goes to vJoy, which ignores it. You can also set LMU's FFB strength to 0% to be safe.
-5. **Direction check:** sit in the car with your hands *lightly* on the wheel, click **Test pulse**. The wheel should turn **right**. If it turns left, tick **Invert force**.
+5. **Direction check:** sit in the car with your hands *lightly* on the wheel, click **Test pulse**. The wheel should turn **right** (the pulse uses the calibrated direction, and is refused until there is one). If it turns left, run **Calibrate direction** again. **Invert (extra flip)** reverses the game force on top of the calibrated direction; it is normally off.
 
 ## Tuning to match AC EVO
 
@@ -52,7 +52,7 @@ Use the same car in both games if you can (the BMW M4 GT3 exists in both).
 - **LMU torque reference** is the only real "translation" value. It's the LMU steering torque (Nm) that counts as 100% before your 40% gain. Lower it for a heavier wheel, raise it for a lighter one. Drive a fast corner and watch *Base (pre-gain)*: in steady high-load corners it should peak around 0.8–1.0. If *Clipping* stays above about 5%, raise it.
 - The AC EVO sliders behave like their namesakes. The effect strengths are first guesses, so adjust them by feel.
 - **Telemetry rate** is shown in the status panel. LMU's shaft torque updates slower than 1 kHz, so MyFFB interpolates between frames. If it feels grainy, add 2–5 ms of *Extra smoothing*.
-- **Save** writes `build\myffb.ini`. **Reset to my AC EVO** restores the values above.
+- **Save** writes `%APPDATA%\MyFFB\myffb.ini` (see *Settings location* below). **Reset to my AC EVO** restores the values above.
 
 ## Real-car feel (MyFFB additions)
 
@@ -69,7 +69,7 @@ The thresholds are first estimates. The recorder logs every one of these signals
 
 ## Live auto-tune (learned per car)
 
-What's learned is saved for each car in `build\autotune.ini`, so the next session in the same car starts already tuned. **Forget this car** clears it.
+What's learned is saved for each car in `autotune.ini` (next to `myffb.ini`), so the next session in the same car starts already tuned. **Forget this car** clears it.
 
 | Tuner | What it learns | Needs |
 |---|---|---|
@@ -87,7 +87,7 @@ MyFFB also works with iRacing. It picks whichever game is running, so there's no
 1. Start MyFFB before iRacing, as with LMU.
 2. In iRacing's controls, bind and calibrate **Steering** on the **vJoy Device X axis**. In iRacing, MyFFB passes your wheel through 1:1 over the full **Pit House rotation** (720°), so calibrate it as a 720° wheel. iRacing then applies each car's own steering lock. To check the calibration, compare *Wheel angle* with *iRacing wheel* in the status panel: they should match.
 3. iRacing's own force feedback goes to vJoy and is ignored. Turn it down if you like, but MyFFB doesn't need it.
-4. **Calibrate direction** must have been done once (the same button as for LMU). MyFFB won't send iRacing forces until it has been.
+4. **Calibrate direction** must have been done once (the same button as for LMU). MyFFB won't send forces in either game until it has been.
 
 ### First drive: torque direction
 
@@ -111,6 +111,33 @@ iRacing doesn't say which way its steering torque pushes. So for the first **5 s
 - Forces only run while you're on track with fresh telemetry. They fade in over 0.5 s and out over 0.25 s, including when paused or in menus.
 - Output is slew-limited and capped by **Output limit**. Unticking **FFB enabled** zeroes the force immediately.
 - Closing the app zeroes the force and releases the wheel.
+
+## Settings location
+
+`myffb.ini`, `autotune.ini` and the recorder's `logs\` now live in `%APPDATA%\MyFFB`, not next to the exe. The first time the new MyFFB starts, it **copies** (never moves) `myffb.ini`, `autotune.ini` and `logs\` from next to `MyFFB.exe` into that folder. Your tuning carries over and the old files stay where they were. `MyFFB.exe --settings-dir <folder>` uses a different folder. The status panel's last line shows which folder is in use.
+
+**Force direction change:** both games now send *game force × calibrated direction*, and **Invert** is an extra flip on top (normally off). An old `myffb.ini` is converted on first load so LMU feels exactly the same (`invert=1, dirSign=-1` becomes `invert=0`), and `dirModel=2` is written to mark it.
+
+## Apex mode
+
+Apex AIO runs MyFFB as a hidden child process for its **Wheel** tab:
+
+```
+MyFFB.exe --apex --settings-dir "<folder>"
+```
+
+There's no window. Apex sends commands as JSON lines on stdin. MyFFB answers with JSON lines on stdout: hello, settings, a status object 10 times a second, wheels, calibration, recorded and log. The protocol is in `docs/wheel-contract.md`. If Apex goes away (stdin closes or stdout breaks), MyFFB zeroes the force, releases the wheel and exits. Only one MyFFB runs at a time: a second one exits with code 3.
+
+Wheels are now listed on a background thread, so a USB device that doesn't answer can't stall the 1 kHz FFB loop. The wheel is chosen by `deviceGuid` (Apex sets it). When that's empty, the *Wheel name contains* text is used instead.
+
+## Tests
+
+```
+build\MyFFB.exe --selftest      direction model, ini migration, JSON
+node tests\apex-test.js         Apex mode end to end (set IRTEST_EXE for the fake-iRacing part)
+```
+
+Both use throwaway folders under %TEMP% and never touch your settings. `apex-test.js` refuses to run while a MOZA is plugged in.
 
 ## Build
 
