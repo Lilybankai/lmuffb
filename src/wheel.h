@@ -2,29 +2,66 @@
 #define DIRECTINPUT_VERSION 0x0800
 #include <windows.h>
 #include <dinput.h>
+#include <atomic>
+#include <cstdint>
+#include <mutex>
 #include <string>
+#include <vector>
+
+// A force-feedback game controller as DirectInput enumerates it.
+struct WheelInfo {
+    std::wstring name;
+    std::wstring guidStr;   // "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}" (instance GUID)
+    GUID guid{};
+};
+
+// Which device to drive: the one whose GUID is deviceGuid; otherwise (deviceGuid empty, or not
+// attached and deviceMatch set) the first whose name contains deviceMatch (case-insensitive,
+// empty matches any). A chosen GUID that isn't attached never falls back to "any wheel".
+// Returns an index into list or -1.
+int PickWheel(const std::vector<WheelInfo>& list, const std::wstring& deviceGuid, const std::wstring& deviceMatch);
+
+// DirectInput device enumeration on its own thread. EnumDevices can block for ~10 s when a
+// USB HID device doesn't answer (seen with a TONOR mic), so it must never run on the 1 kHz
+// engine thread or a UI thread. Process-wide; never destroyed (its thread may still be stuck
+// inside EnumDevices when the process exits).
+class DeviceList {
+public:
+    static DeviceList& Get();
+    void Request();                 // enumerate again as soon as possible
+    void SetWanted(bool w);         // while true, re-enumerate every 2 s (no wheel open yet)
+    uint64_t Seq() const { return seq_; }   // +1 after every finished enumeration (0 = none yet)
+    uint64_t List(std::vector<WheelInfo>& out);
+    bool Busy() const { return busy_; }
+private:
+    DeviceList();
+    void Run();
+    HANDLE wake_ = nullptr;
+    std::mutex m_;
+    std::vector<WheelInfo> list_;
+    std::atomic<uint64_t> seq_{0};
+    std::atomic<bool> req_{true}, wanted_{false}, busy_{false};
+};
 
 // DirectInput wrapper for the physical wheelbase (MOZA R9).
 // Owns: constant-force effect (main FFB signal) + damper condition effect.
 class Wheel {
 public:
-    bool Open(HWND hwnd, const std::wstring& match); // exclusive, background
+    bool Open(HWND hwnd, const WheelInfo& dev);   // exclusive, background; no enumeration
     void Close();
     bool IsOpen() const { return dev_ != nullptr; }
     const std::wstring& Name() const { return name_; }
+    const std::wstring& GuidStr() const { return guidStr_; }
 
     void SetForce(float f);        // -1..1 (DI nominal)
     void SetDamper(float coef);    // 0..1
     bool ReadSteering(long& x);    // -32768..32767
     void StopAll();
 private:
-    static BOOL CALLBACK EnumCb(const DIDEVICEINSTANCEW* inst, void* ctx);
     IDirectInput8W* di_ = nullptr;
     IDirectInputDevice8W* dev_ = nullptr;
     IDirectInputEffect* cf_ = nullptr;
     IDirectInputEffect* damper_ = nullptr;
-    std::wstring name_, match_;
-    GUID found_{};
-    bool haveFound_ = false;
+    std::wstring name_, guidStr_;
     long lastMag_ = 0x7fffffff, lastDamp_ = -1;
 };

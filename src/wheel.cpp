@@ -1,32 +1,94 @@
 #include "wheel.h"
 #include <algorithm>
+#include <cwctype>
+#include <thread>
 
-BOOL CALLBACK Wheel::EnumCb(const DIDEVICEINSTANCEW* inst, void* ctx) {
-    auto* self = (Wheel*)ctx;
-    std::wstring n = inst->tszProductName;
-    std::wstring nu = n, mu = self->match_;
-    std::transform(nu.begin(), nu.end(), nu.begin(), ::towupper);
-    std::transform(mu.begin(), mu.end(), mu.begin(), ::towupper);
-    if (nu.find(L"VJOY") != std::wstring::npos) return DIENUM_CONTINUE; // never drive the virtual wheel
-    if (mu.empty() || nu.find(mu) != std::wstring::npos) {
-        self->found_ = inst->guidInstance;
-        self->name_ = n;
-        self->haveFound_ = true;
-        return DIENUM_STOP;
+static std::wstring Upper(std::wstring s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return (wchar_t)towupper(c); });
+    return s;
+}
+
+int PickWheel(const std::vector<WheelInfo>& list, const std::wstring& deviceGuid, const std::wstring& deviceMatch) {
+    if (!deviceGuid.empty()) {
+        std::wstring g = Upper(deviceGuid);
+        for (size_t i = 0; i < list.size(); ++i) if (Upper(list[i].guidStr) == g) return (int)i;
+        if (deviceMatch.empty()) return -1;   // the chosen wheel isn't attached: don't grab another one
     }
+    std::wstring m = Upper(deviceMatch);
+    for (size_t i = 0; i < list.size(); ++i)
+        if (m.empty() || Upper(list[i].name).find(m) != std::wstring::npos) return (int)i;
+    return -1;
+}
+
+// ---------------------------------------------------------------------------
+// DeviceList
+// ---------------------------------------------------------------------------
+DeviceList& DeviceList::Get() {
+    static DeviceList* inst = new DeviceList();   // deliberately leaked, see header
+    return *inst;
+}
+
+DeviceList::DeviceList() {
+    wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    std::thread(&DeviceList::Run, this).detach();
+}
+
+void DeviceList::Request() { req_ = true; SetEvent(wake_); }
+void DeviceList::SetWanted(bool w) { if (w != wanted_.exchange(w) && w) SetEvent(wake_); }
+
+uint64_t DeviceList::List(std::vector<WheelInfo>& out) {
+    std::lock_guard<std::mutex> g(m_);
+    out = list_;
+    return seq_;
+}
+
+static BOOL CALLBACK EnumCb(const DIDEVICEINSTANCEW* inst, void* ctx) {
+    auto* out = (std::vector<WheelInfo>*)ctx;
+    WheelInfo w;
+    w.name = inst->tszProductName;
+    if (Upper(w.name).find(L"VJOY") != std::wstring::npos) return DIENUM_CONTINUE; // never drive the virtual wheel
+    w.guid = inst->guidInstance;
+    wchar_t g[64] = {};
+    StringFromGUID2(w.guid, g, 64);
+    w.guidStr = g;
+    out->push_back(w);
     return DIENUM_CONTINUE;
 }
 
-bool Wheel::Open(HWND hwnd, const std::wstring& match) {
-    Close();
-    match_ = match;
-    if (FAILED(DirectInput8Create(GetModuleHandleW(nullptr), DIRECTINPUT_VERSION, IID_IDirectInput8W, (void**)&di_, nullptr)))
-        return false;
-    haveFound_ = false;
-    di_->EnumDevices(DI8DEVCLASS_GAMECTRL, EnumCb, this, DIEDFL_ATTACHEDONLY | DIEDFL_FORCEFEEDBACK);
-    if (!haveFound_) { Close(); return false; }
+void DeviceList::Run() {
+    IDirectInput8W* di = nullptr;
+    ULONGLONG last = 0;
+    for (;;) {
+        WaitForSingleObject(wake_, 500);
+        ULONGLONG now = GetTickCount64();
+        bool due = req_.exchange(false) || (wanted_ && now - last >= 2000);
+        if (!due) continue;
+        if (!di && FAILED(DirectInput8Create(GetModuleHandleW(nullptr), DIRECTINPUT_VERSION, IID_IDirectInput8W, (void**)&di, nullptr))) {
+            di = nullptr; last = now; continue;
+        }
+        busy_ = true;
+        std::vector<WheelInfo> found;
+        di->EnumDevices(DI8DEVCLASS_GAMECTRL, EnumCb, &found, DIEDFL_ATTACHEDONLY | DIEDFL_FORCEFEEDBACK);
+        busy_ = false;
+        {
+            std::lock_guard<std::mutex> g(m_);
+            list_.swap(found);
+            ++seq_;
+        }
+        last = GetTickCount64();
+    }
+}
 
-    if (FAILED(di_->CreateDevice(found_, &dev_, nullptr))) { Close(); return false; }
+// ---------------------------------------------------------------------------
+// Wheel
+// ---------------------------------------------------------------------------
+bool Wheel::Open(HWND hwnd, const WheelInfo& w) {
+    Close();
+    if (FAILED(DirectInput8Create(GetModuleHandleW(nullptr), DIRECTINPUT_VERSION, IID_IDirectInput8W, (void**)&di_, nullptr))) {
+        di_ = nullptr; return false;
+    }
+    name_ = w.name; guidStr_ = w.guidStr;
+    if (FAILED(di_->CreateDevice(w.guid, &dev_, nullptr))) { Close(); return false; }
     dev_->SetDataFormat(&c_dfDIJoystick2);
     if (FAILED(dev_->SetCooperativeLevel(hwnd, DISCL_EXCLUSIVE | DISCL_BACKGROUND))) { Close(); return false; }
 

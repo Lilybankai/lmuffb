@@ -6,49 +6,15 @@
 #include "settings.h"
 #include "telemetry.h"
 #include "engine.h"
+#include "sliders.h"
+#include "apex.h"
+#include <shellapi.h>
 
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 enum { ID_TIMER = 1, ID_SAVE = 100, ID_RESET, ID_PULSE, ID_RECONNECT, ID_ENABLE, ID_INVERT, ID_GAMEFFB, ID_VJOY, ID_MATCH, ID_AUTOROT, ID_CALIB, ID_RECORD,
        ID_AT_STRENGTH, ID_AT_WOBBLE, ID_AT_US, ID_AT_OS, ID_AT_RESET, ID_SLIDER0 = 200 };
 
-struct SliderDef { const wchar_t* label; float Settings::* field; float lo, hi, step; const wchar_t* fmt; float disp; };
-static const SliderDef kSliders[] = {
-    // --- AC EVO: Controls ---
-    { L"FFB Gain",              &Settings::ffbGain,        0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
-    { L"Dynamic Damping",       &Settings::dynamicDamping, 0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
-    { L"Minimum Damper",        &Settings::minimumDamper,  0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
-    { L"Damper Gain",           &Settings::damperGain,     0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
-    // --- AC EVO: FFB Enhancements ---
-    { L"Curbs Effects",         &Settings::curbs,          0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
-    { L"Road Effects",          &Settings::road,           0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
-    { L"Tyre Slips Effects",    &Settings::slips,          0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
-    { L"ABS Effects",           &Settings::abs,            0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
-    { L"Audio-based FFB",       &Settings::audio,          0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
-    // --- Game bridge ---
-    { L"LMU torque reference",  &Settings::refTorqueNm,    3.f, 60.f, 0.5f,  L"%.1f Nm", 1.f },
-    { L"iRacing torque reference", &Settings::refTorqueIrNm, 3.f, 60.f, 0.5f, L"%.1f Nm", 1.f },
-    { L"Extra smoothing",       &Settings::smoothingMs,    0.f, 30.f, 0.5f,  L"%.1f ms", 1.f },
-    { L"Center boost",          &Settings::centerBoost,    0.f, 0.3f, 0.01f, L"%.0f%%", 100.f },
-    { L"Signal prediction",     &Settings::prediction,     0.f, 1.f,  0.05f, L"%.0f%%", 100.f },
-    { L"High-speed stability",  &Settings::hsDamping,      0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
-    { L"Low-speed damping",     &Settings::lowSpeedDamping,0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
-    { L"Parking force",         &Settings::parkingForce,   0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
-    { L"Output limit (safety)", &Settings::masterLimit,    0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
-    // --- Rotation per car class ---
-    { L"Pit House rotation",    &Settings::baseRotation, 180.f, 1080.f, 10.f, L"%.0f deg", 1.f },
-    { L"GT3 / GTE rotation",    &Settings::rotGT,        180.f, 1080.f, 10.f, L"%.0f deg", 1.f },
-    { L"Hypercar / LMP rotation", &Settings::rotProto,   180.f, 1080.f, 10.f, L"%.0f deg", 1.f },
-    { L"Bump stop strength",    &Settings::softLock,       0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
-    // --- Real-car feel (right column) ---
-    { L"Oversteer cue",         &Settings::oversteerCue,   0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
-    { L"Understeer drop-off",   &Settings::understeer,     0.f, 1.f,  0.01f, L"%.0f%%", 100.f },
-    { L"Lock-ups",              &Settings::lockups,        0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
-    { L"Wheelspin",             &Settings::wheelspin,      0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
-    { L"Surface texture",       &Settings::surfaceFx,      0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
-    { L"Impacts",               &Settings::impacts,        0.f, 2.f,  0.01f, L"%.0f%%", 100.f },
-};
-static const int kNum = sizeof(kSliders) / sizeof(kSliders[0]);
 static const int kRightCol = 22; // sliders from this index go in the right column
 
 static Settings g_set;
@@ -165,7 +131,8 @@ static void UpdateStatus() {
         L"OUTPUT            : %+6.3f\r\n%s\r\n"
         L"Clipping          : %.1f%%  %s\r\n"
         L"\r\n"
-        L"Recording         : %s",
+        L"Recording         : %s\r\n"
+        L"Settings          : %s",
         gameBuf,
         g_tel.TelemHz(), ir ? L"steering torque" : L"game FFB value", g_tel.FfbHz(),
         t.onTrack ? L"yes" : L"no", t.optionsLocation, e.dataAgeMs,
@@ -174,7 +141,7 @@ static void UpdateStatus() {
         t.speedMs * 3.6, t.gear, t.rpm,
         classBuf,
         e.steerDeg, e.softLock,
-        g_calibMsg.empty() ? (g_set.dirSign == 0 ? L"NOT CALIBRATED - click 'Calibrate direction'" : L"calibrated") : g_calibMsg.c_str(),
+        g_calibMsg.empty() ? (g_set.dirSign == 0 ? L"NOT CALIBRATED - no forces until you click 'Calibrate direction'" : L"calibrated") : g_calibMsg.c_str(),
         e.wheelName.c_str(), e.vjoyStatus.c_str(),
         e.loopHz, !g_eng.Enabled() ? L"(DISABLED)" : (e.active ? L"(ACTIVE)" : L"(idle - forces off)"),
         t.shaftTorqueNm, t.gameFfbTorque,
@@ -187,7 +154,7 @@ static void UpdateStatus() {
         atRef, atUs, atOs, e.at.wobbleBoost, e.at.wobbleEvents,
         e.output, Bar(e.output).c_str(),
         e.clipPct, e.clipPct > 5.f ? L"<- too high: lower gain or raise torque ref" : L"",
-        recBuf);
+        recBuf, SettingsDir().c_str());
     SetWindowTextW(g_status, b);
 }
 
@@ -228,7 +195,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (yLeft) y = yLeft;
         y += 6;
         g_chk[0] = Mk(h, L"BUTTON", L"FFB enabled", BS_AUTOCHECKBOX, 20, y, 130, 22, ID_ENABLE, g_font);
-        g_chk[1] = Mk(h, L"BUTTON", L"Invert force", BS_AUTOCHECKBOX, 160, y, 120, 22, ID_INVERT, g_font);
+        g_chk[1] = Mk(h, L"BUTTON", L"Invert (extra flip)", BS_AUTOCHECKBOX, 150, y, 135, 22, ID_INVERT, g_font);
         g_chk[3] = Mk(h, L"BUTTON", L"vJoy steering passthrough", BS_AUTOCHECKBOX, 290, y, 220, 22, ID_VJOY, g_font);
         y += 26;
         g_chk[4] = Mk(h, L"BUTTON", L"Auto rotation per car class", BS_AUTOCHECKBOX, 20, y, 230, 22, ID_AUTOROT, g_font);
@@ -289,13 +256,16 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             break;
         case ID_RECONNECT: g_eng.Reconnect(); break;
-        case ID_PULSE: g_eng.TestPulse(); break;
+        case ID_PULSE:
+            if (g_set.dirSign == 0) g_calibMsg = L"NOT CALIBRATED - the test pulse needs 'Calibrate direction' first";
+            else g_eng.TestPulse();
+            break;
         case ID_SAVE: SaveSettings(g_set); MessageBeep(MB_OK); break;
         case ID_RESET: {
             Settings d; // tuned defaults, keep bridge/device choices
             d.refTorqueNm = g_set.refTorqueNm; d.refTorqueIrNm = g_set.refTorqueIrNm; d.irTorqueSign = g_set.irTorqueSign; d.smoothingMs = g_set.smoothingMs; d.invert = g_set.invert;
             d.useGameFfb = g_set.useGameFfb; d.masterLimit = g_set.masterLimit; d.vjoyPassthrough = g_set.vjoyPassthrough;
-            d.vjoyId = g_set.vjoyId; d.deviceMatch = g_set.deviceMatch;
+            d.vjoyId = g_set.vjoyId; d.deviceMatch = g_set.deviceMatch; d.deviceGuid = g_set.deviceGuid;
             d.centerBoost = g_set.centerBoost; d.prediction = g_set.prediction; d.hsDamping = g_set.hsDamping;
             d.lowSpeedDamping = g_set.lowSpeedDamping; d.parkingForce = g_set.parkingForce;
             d.autoRotation = g_set.autoRotation; d.baseRotation = g_set.baseRotation; d.rotGT = g_set.rotGT;
@@ -310,7 +280,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (g_tel.IrTorqueSign() != g_set.irTorqueSign) {   // iRacing torque direction learned (or relearning)
             g_set.irTorqueSign = g_tel.IrTorqueSign();
             g_eng.SetSettings(g_set);
-            SaveIrTorqueSign(g_set.irTorqueSign);
+            if (GetFileAttributesW(SettingsPath().c_str()) == INVALID_FILE_ATTRIBUTES) SaveSettings(g_set); // first file: write everything
+            else SaveIrTorqueSign(g_set.irTorqueSign);
         }
         int r = g_eng.TakeCalibResult();
         if (r == 1 || r == -1) {
@@ -318,6 +289,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             g_calibMsg = L"calibrated and saved";
         } else if (r == 99) {
             g_calibMsg = L"FAILED - wheel didn't move. Hands off and retry";
+        } else if (r == 98) {
+            g_calibMsg = L"FAILED - no wheel open";
         }
         UpdateStatus();
         return 0;
@@ -336,15 +309,45 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
+// MyFFB.exe                         standalone window, settings in %APPDATA%\MyFFB
+// MyFFB.exe --settings-dir <dir>    standalone window, settings in <dir>
+// MyFFB.exe --apex --settings-dir <dir>   hidden, driven by Apex AIO over stdin/stdout (apex.cpp)
+// MyFFB.exe --selftest              unit tests (selftest.cpp)
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
+    bool apex = false, selftest = false;
+    std::wstring dir, instanceTag;
+    {
+        int argc = 0;
+        LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        for (int i = 1; argv && i < argc; ++i) {
+            std::wstring a = argv[i];
+            if (a == L"--apex") apex = true;
+            else if (a == L"--selftest") selftest = true;
+            else if (a == L"--settings-dir" && i + 1 < argc) dir = argv[++i];
+            else if (a == L"--instance-tag" && i + 1 < argc) instanceTag = argv[++i];   // tests only
+        }
+        if (argv) LocalFree(argv);
+    }
+    if (selftest) return RunSelfTest();
+    if (apex) {
+        SetSettingsDir(dir.empty() ? DefaultSettingsDir() : dir);
+        RunApex(hi, instanceTag);
+    }
+
     HANDLE single = CreateMutexW(nullptr, TRUE, L"MyFFB_SingleInstance");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         MessageBoxW(nullptr, L"MyFFB is already running.", L"MyFFB", MB_ICONINFORMATION);
         return 0;
     }
+    if (dir.empty()) {
+        // Settings moved from next to the exe to %APPDATA%\MyFFB: copy the old files over once.
+        dir = DefaultSettingsDir();
+        CopyLegacySettings(dir);
+    }
+    SetSettingsDir(dir);
     INITCOMMONCONTROLSEX ic{ sizeof(ic), ICC_BAR_CLASSES };
     InitCommonControlsEx(&ic);
-    LoadSettings(g_set);
+    if (!LoadSettings(g_set)) ApplyNewUserDefaults(g_set);
 
     WNDCLASSW wc{};
     wc.lpfnWndProc = WndProc; wc.hInstance = hi; wc.lpszClassName = L"MyFFB";
@@ -360,5 +363,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
         if (!IsDialogMessageW(h, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     }
     if (single) CloseHandle(single);
+    // The wheel is already released (WM_DESTROY stopped the engine). Leave without DLL shutdown:
+    // the device-list thread may still be stuck inside EnumDevices (see wheel.h).
+    TerminateProcess(GetCurrentProcess(), 0);
     return 0;
 }

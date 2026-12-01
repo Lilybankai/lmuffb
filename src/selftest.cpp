@@ -1,0 +1,204 @@
+// MyFFB.exe --selftest : unit tests for the force-direction model (and its ini migration) and the
+// Apex JSON helpers. Prints one line per check to stdout; exit code 0 = all passed.
+// Uses a throwaway folder under %TEMP%; never touches the real settings.
+#include <windows.h>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <string>
+#include <vector>
+#include "apex.h"
+#include "direction.h"
+#include "json.h"
+#include "settings.h"
+
+namespace {
+HANDLE g_so = nullptr;
+int g_fail = 0, g_pass = 0;
+
+void Out(const std::string& s) {
+    std::string l = s + "\n";
+    DWORD n;
+    if (g_so && g_so != INVALID_HANDLE_VALUE) WriteFile(g_so, l.data(), (DWORD)l.size(), &n, nullptr);
+    OutputDebugStringA(l.c_str());
+}
+void Check(bool ok, const std::string& what) {
+    (ok ? g_pass : g_fail)++;
+    Out(std::string(ok ? "PASS  " : "FAIL  ") + what);
+}
+std::string F(const char* fmt, ...) {
+    char b[512];
+    va_list a; va_start(a, fmt); vsnprintf(b, sizeof(b), fmt, a); va_end(a);
+    return b;
+}
+bool Near(double a, double b) { return fabs(a - b) < 1e-9; }
+
+// Physical push to the right for a DirectInput force: dirSign +1 means +DI turns the wheel right.
+double PhysicalRight(double di, int dirSign) { return di * dirSign; }
+
+float IniF(const std::wstring& file, const wchar_t* key) {
+    wchar_t b[64];
+    GetPrivateProfileStringW(L"MyFFB", key, L"", b, 64, file.c_str());
+    return b[0] ? (float)_wtof(b) : -999.f;
+}
+
+void TestDirection() {
+    Out("--- direction model: legacy combos, before vs after migration ---");
+    const double bases[] = { 0.37, -0.81, 1.25 };
+    for (int inv = 0; inv <= 1; ++inv)
+        for (int ds : { +1, -1 }) {
+            bool invNew = MigrateInvert(inv != 0, ds);
+            for (double base : bases) {
+                double before = LegacyGameForceToDI(base, ds, inv != 0, false);
+                double after = GameForceToDI(base, ds, invNew);
+                Check(Near(before, after), F("LMU     invert=%d dirSign=%+d -> invert=%d   base %+.2f: DI before %+.3f  after %+.3f",
+                                             inv, ds, invNew ? 1 : 0, base, before, after));
+            }
+            // iRacing ignored `invert` before. Where legacy LMU and iRacing agreed on the direction
+            // (invert_old == (dirSign == -1), e.g. Carl's invert=1 dirSign=-1) it is unchanged; in the
+            // other two combos the user's LMU flip now applies to iRacing too (contract: invert is an
+            // extra flip in both games).
+            double irBefore = LegacyGameForceToDI(0.5, ds, inv != 0, true);
+            double irAfter = GameForceToDI(0.5, ds, invNew);
+            if (!invNew) Check(Near(irBefore, irAfter), F("iRacing invert=%d dirSign=%+d -> invert=0   base +0.50: DI before %+.3f  after %+.3f", inv, ds, irBefore, irAfter));
+            else Out(F("INFO  iRacing invert=%d dirSign=%+d -> invert=1   base +0.50: DI before %+.3f  after %+.3f (flip now applies to iRacing too)", inv, ds, irBefore, irAfter));
+        }
+    Check(MigrateInvert(true, -1) == false, "Carl's ini (invert=1, dirSign=-1) migrates to invert=0");
+
+    Out("--- physical direction ---");
+    for (int ds : { +1, -1 }) {
+        Check(Near(PhysicalRight(GameForceToDI(0.4, ds, false), ds), 0.4), F("dirSign=%+d invert=0: a +0.40 'push right' game force pushes right", ds));
+        Check(Near(PhysicalRight(GameForceToDI(0.4, ds, true), ds), -0.4), F("dirSign=%+d invert=1: the extra flip pushes left", ds));
+        Check(Near(PhysicalRight(TestPulseDI(ds), ds), 0.15), F("dirSign=%+d: test pulse = DI %+.2f, pushes RIGHT", ds, TestPulseDI(ds)));
+    }
+    Out("--- not calibrated (dirSign 0) ---");
+    for (int inv = 0; inv <= 1; ++inv)
+        Check(GameForceToDI(0.8, 0, inv != 0) == 0.0, F("dirSign=0 invert=%d: game force blocked", inv));
+    Check(TestPulseDI(0) == 0.0, "dirSign=0: test pulse refused (0)");
+}
+
+void TestIniMigration(const std::wstring& root) {
+    Out("--- myffb.ini migration (end to end through LoadSettings) ---");
+    int n = 0;
+    for (int inv = 0; inv <= 1; ++inv)
+        for (int ds : { +1, -1 }) {
+            std::wstring dir = root + L"legacy" + std::to_wstring(n++) + L"\\";
+            SetSettingsDir(dir);
+            std::wstring f = SettingsPath();
+            // A legacy file as the old MyFFB wrote it: no dirModel key.
+            WritePrivateProfileStringW(L"MyFFB", L"ffbGain", L"0.6000", f.c_str());
+            WritePrivateProfileStringW(L"MyFFB", L"invert", inv ? L"1.0000" : L"0.0000", f.c_str());
+            WritePrivateProfileStringW(L"MyFFB", L"dirSign", ds > 0 ? L"1.0000" : L"-1.0000", f.c_str());
+            WritePrivateProfileStringW(L"MyFFB", L"deviceMatch", L"MOZA", f.c_str());
+            Settings s; bool mig = false;
+            bool loaded = LoadSettings(s, &mig);
+            bool want = MigrateInvert(inv != 0, ds);
+            Check(loaded && mig && s.invert == want && s.dirSign == ds,
+                  F("legacy invert=%d dirSign=%+d: loaded invert=%d dirSign=%+d (migrated=%d)", inv, ds, s.invert, s.dirSign, mig));
+            Check(IniF(f, L"dirModel") == 2.f && IniF(f, L"invert") == (want ? 1.f : 0.f), F("  written back: dirModel=%.0f invert=%.0f", IniF(f, L"dirModel"), IniF(f, L"invert")));
+            Settings s2; bool mig2 = true;
+            LoadSettings(s2, &mig2);
+            Check(!mig2 && s2.invert == want, "  second load: not migrated again, invert unchanged");
+            double before = LegacyGameForceToDI(0.3, ds, inv != 0, false);
+            double after = GameForceToDI(0.3, s2.dirSign, s2.invert);
+            Check(Near(before, after), F("  LMU DI force for base +0.30: before %+.3f after %+.3f", before, after));
+            DeleteFileW(f.c_str());
+            RemoveDirectoryW(dir.c_str());
+        }
+
+    Out("--- new user (no myffb.ini) ---");
+    std::wstring dir = root + L"newuser\\";
+    SetSettingsDir(dir);
+    Settings s;
+    Check(!LoadSettings(s), "no myffb.ini -> LoadSettings reports a new user");
+    ApplyNewUserDefaults(s);
+    Check(Near(s.masterLimit, 0.30f) && s.dirSign == 0 && s.deviceMatch.empty() && s.deviceGuid.empty() && !s.invert && s.baseRotation == 900.f,
+          "new-user defaults: masterLimit 0.30, dirSign 0, deviceMatch \"\", deviceGuid \"\", invert false, baseRotation 900");
+    s.deviceGuid = L"{01234567-89AB-CDEF-0123-456789ABCDEF}";
+    SaveSettings(s);
+    Settings r; bool mig = true;
+    Check(LoadSettings(r, &mig) && !mig && IniF(SettingsPath(), L"dirModel") == 2.f, "saved file has dirModel=2 and is not migrated on load");
+    Check(r.dirSign == 0 && !r.invert && r.deviceMatch.empty() && r.deviceGuid == s.deviceGuid && Near(r.masterLimit, 0.30f), "values round-trip through myffb.ini (incl. deviceGuid)");
+    DeleteFileW(SettingsPath().c_str());
+    RemoveDirectoryW(dir.c_str());
+
+    Out("--- settings move: copy from next to the exe (source only read) ---");
+    std::wstring src = ExeDir() + L"myffb.ini";
+    if (GetFileAttributesW(src.c_str()) == INVALID_FILE_ATTRIBUTES) { Out("INFO  no myffb.ini next to the exe: copy test skipped"); return; }
+    auto slurp = [](const std::wstring& p) {
+        std::string d; FILE* f = nullptr;
+        if (_wfopen_s(&f, p.c_str(), L"rb") == 0 && f) { char b[4096]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0) d.append(b, n); fclose(f); }
+        return d;
+    };
+    std::string before = slurp(src);
+    float srcInv = 0, srcDs = 0;
+    {
+        wchar_t b[64];
+        GetPrivateProfileStringW(L"MyFFB", L"invert", L"0", b, 64, src.c_str()); srcInv = (float)_wtof(b);
+        GetPrivateProfileStringW(L"MyFFB", L"dirSign", L"0", b, 64, src.c_str()); srcDs = (float)_wtof(b);
+    }
+    dir = root + L"copied\\";
+    bool copied = CopyLegacySettings(dir);
+    Check(copied && GetFileAttributesW((dir + L"myffb.ini").c_str()) != INVALID_FILE_ATTRIBUTES, "first run: myffb.ini copied from next to the exe");
+    Check(!CopyLegacySettings(dir), "second run: nothing copied again");
+    SetSettingsDir(dir);
+    Settings s3; bool mig3 = false;
+    bool ok3 = LoadSettings(s3, &mig3);
+    bool hadModel = slurp(src).find("dirModel") != std::string::npos;
+    if (!hadModel) {
+        bool want = MigrateInvert(srcInv > 0.5f, (int)lroundf(srcDs));
+        Check(ok3 && mig3 && s3.invert == want, F("the copy is migrated: invert %.0f dirSign %.0f -> invert %d", srcInv, srcDs, s3.invert));
+    } else Check(ok3 && !mig3, "the copy already uses dirModel 2: not migrated");
+    Check(slurp(src) == before, "the original next to the exe is unchanged");
+    for (const wchar_t* n : { L"myffb.ini", L"autotune.ini" }) DeleteFileW((dir + n).c_str());
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"logs\\*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW((dir + L"logs\\" + fd.cFileName).c_str()); } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryW((dir + L"logs").c_str());
+    RemoveDirectoryW(dir.c_str());
+}
+
+void TestJson() {
+    Out("--- JSON ---");
+    Check(JsonEscape("He said \"hi\" C:\\x\n\t") == "\"He said \\\"hi\\\" C:\\\\x\\n\\t\"", "escapes quote, backslash, newline, tab");
+    Check(JsonEscape(std::string("a\x01" "b")) == "\"a\\u0001b\"", "escapes control characters");
+    Check(JsonEscape("Citro\xC3\xABn") == "\"Citro\xC3\xABn\"", "valid UTF-8 passes through");
+    Check(JsonEscape("Citro\xEBn") == "\"Citro\xC3\xABn\"", "Latin-1 byte becomes UTF-8");
+    Check(JsonEscape("cut \xE2\x82") == "\"cut \xC3\xA2\xC2\x82\"", "truncated UTF-8 sequence stays valid");
+
+    JsonObject o;
+    Check(ParseFlatObject("{\"type\":\"set\",\"key\":\"ffbGain\",\"value\":0.55}", o) && o["type"].s == "set" && o["value"].type == JsonValue::Num && Near(o["value"].n, 0.55),
+          "parses a set command");
+    Check(ParseFlatObject("  {\"on\" : true , \"n\": -1.5e3, \"z\": null, \"f\":false}  \r", o) && o["on"].b && Near(o["n"].n, -1500) && o["z"].type == JsonValue::Null && !o["f"].b,
+          "bools, exponent, null, whitespace");
+    Check(ParseFlatObject("{\"s\":\"a\\\"b\\\\c\\u00e9\\ud83d\\ude00\\/\"}", o) && o["s"].s == "a\"b\\c\xC3\xA9\xF0\x9F\x98\x80/", "string escapes incl. surrogate pair");
+    Check(ParseFlatObject("{}", o) && o.empty(), "empty object");
+    const char* bad[] = { "", "garbage", "{", "{\"a\":}", "{\"a\":1,}", "{\"a\":{\"b\":1}}", "{\"a\":[1]}", "{\"a\":1} x",
+                          "{\"a\":01}", "{\"a\":\"\\ud800\"}", "{\"a\":NaN}", "{a:1}", "{\"a\":\"x\ny\"}", "[1]", "{\"a\":1e999}" };
+    for (const char* b : bad) Check(!ParseFlatObject(b, o), F("rejects %s", JsonEscape(b).c_str()));
+
+    JsonWriter w;
+    w.Begin().Str("car", "Mc\"La\\ren \xEB").Num("x", 0.55f).Num("nan", NAN).Bool("b", true).Int("i", -3).End();
+    Check(ParseFlatObject(w.Text(), o) && o["car"].s == "Mc\"La\\ren \xC3\xAB" && Near(o["x"].n, 0.55) && o["nan"].n == 0 && o["b"].b && o["i"].n == -3,
+          "writer output parses back: " + w.Text());
+    JsonWriter n;
+    n.Begin().Begin("a").Int("x", 1).End().BeginArr("l").Begin().Int("y", 2).End().Begin().End().EndArr().End();
+    Check(n.Text() == "{\"a\":{\"x\":1},\"l\":[{\"y\":2},{}]}", "nested writer: " + n.Text());
+}
+} // namespace
+
+int RunSelfTest() {
+    g_so = GetStdHandle(STD_OUTPUT_HANDLE);
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    std::wstring root = std::wstring(tmp) + L"MyFFB-selftest-" + std::to_wstring(GetCurrentProcessId()) + L"\\";
+    TestDirection();
+    TestIniMigration(root);
+    TestJson();
+    RemoveDirectoryW(root.c_str());
+    Out(F("%d passed, %d failed", g_pass, g_fail));
+    return g_fail ? 1 : 0;
+}

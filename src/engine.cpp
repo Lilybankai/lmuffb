@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "direction.h"
 #include "realfeel.h"
 #include <algorithm>
 #include <cmath>
@@ -53,7 +54,11 @@ void Engine::Run() {
     AutoTune at;
     char lastCar[64] = "\x01"; // force SetCar on first frame
     double wobble = 0;
-    std::wstring openedMatch; int openedVjoy = -1; int64_t lastOpenTry = 0;
+    // Wheel selection: enumeration runs on DeviceList's thread (it can block for seconds);
+    // this thread only opens the GUID it picked from the latest list.
+    DeviceList& devs = DeviceList::Get();
+    std::wstring openedKey; uint64_t triedSeq = 0; int64_t lastWheelTry = 0;
+    int openedVjoy = -1; int64_t lastOpenTry = 0;
 
     // Interpolation state
     uint64_t lastFrame = 0; int64_t lastRecv = 0;
@@ -67,7 +72,7 @@ void Engine::Run() {
     // Oscillator phases
     double phCurb = 0, phSlip = 0, phAbs = 0, phEng = 0;
     double fade = 0, out = 0;
-    int pulseTicks = 0;
+    int pulseTicks = 0, pulseSign = 0;
     // Steering / soft lock / calibration
     long lastX = 0; double lastDeg = 0, velF = 0;
     int calibTicks = 0; long calibStartX = 0;
@@ -94,10 +99,20 @@ void Engine::Run() {
             bool force = reconnect_.exchange(false);
             bool retryDue = (Qpc() - lastOpenTry) / QpcFreq() > 2.0;
             int wantVjoy = s.vjoyPassthrough ? s.vjoyId : 0;
-            if (force || openedMatch != s.deviceMatch || (!wheel.IsOpen() && retryDue)) {
-                wheel.Close();
-                wheel.Open(hwnd_, s.deviceMatch);
-                openedMatch = s.deviceMatch; lastOpenTry = Qpc();
+            std::wstring wantKey = s.deviceGuid + L"|" + s.deviceMatch;
+            if (force) { wheel.Close(); devs.Request(); triedSeq = 0; }
+            if (wheel.IsOpen() && wantKey != openedKey) { wheel.StopAll(); wheel.Close(); }   // another wheel chosen
+            devs.SetWanted(!wheel.IsOpen());
+            if (!wheel.IsOpen()) {
+                uint64_t seq = devs.Seq();
+                bool wheelRetry = (Qpc() - lastWheelTry) / QpcFreq() > 2.0;
+                if (seq != 0 && (seq != triedSeq || wantKey != openedKey || wheelRetry)) {
+                    std::vector<WheelInfo> list;
+                    triedSeq = devs.List(list);
+                    int i = PickWheel(list, s.deviceGuid, s.deviceMatch);
+                    if (i >= 0) wheel.Open(hwnd_, list[i]);
+                    openedKey = wantKey; lastWheelTry = Qpc();
+                }
             }
             if (force || openedVjoy != wantVjoy || (wantVjoy && !vjoy.IsOpen() && retryDue)) {
                 vjoy.Close();
@@ -253,21 +268,20 @@ void Engine::Run() {
         if (gearKick > 0) { audio += s.audio * 0.15 * gearKick; gearKick = std::max(0.0, gearKick - dt / 0.04); }
 
         double total = s.ffbGain * (baseNorm + road + curb + slip + absFx + audio + rfo.vib);
-        // LMU: the Invert tick sets the direction. iRacing: the torque is already in "+ pushes right"
-        // units (learned from cornering), so the calibrated wheel direction is all that's needed.
-        if (ir) total *= s.dirSign;
-        else if (s.invert) total = -total;
+        // Both games: the torque is in "+ pushes right" units (LMU natively, iRacing learned from
+        // cornering), so DI force = total * dirSign; Invert is an extra flip. 0 until calibrated.
+        total = GameForceToDI(total, s.dirSign, s.invert);
         // Oversteer cue is defined in "turns the wheel right" units -> DI via calibrated direction.
         double cueOut = s.dirSign != 0 ? rfo.cueRight * s.dirSign * s.ffbGain : 0.0;
 
         // ---- gating / safety ----
-        bool active = enabled_ && wheel.IsOpen() && t.valid && t.onTrack && age < 0.15 && !(ir && s.dirSign == 0);
+        bool active = enabled_ && wheel.IsOpen() && s.dirSign != 0 && t.valid && t.onTrack && age < 0.15;
         const wchar_t* reason =
             !enabled_ ? L"'FFB enabled' is unticked" :
-            !wheel.IsOpen() ? L"wheel not opened" :
+            !wheel.IsOpen() ? (devs.Seq() == 0 ? L"looking for wheels..." : L"wheel not opened") :
+            s.dirSign == 0 ? L"not calibrated - run 'Calibrate direction' first (hands off the wheel)" :
             t.sim == Sim::None ? L"waiting for LMU or iRacing" :
             !t.valid ? L"no telemetry from the game yet" :
-            (ir && s.dirSign == 0) ? L"click 'Calibrate direction' first (needed for iRacing)" :
             !t.onTrack ? L"not in a car" :
             age >= 0.15 ? L"telemetry not updating (paused / menu?)" :
             (ir && !t.torqueSignKnown) ? L"effects only - learning iRacing's torque direction, drive some corners" : L"sending forces";
@@ -286,11 +300,15 @@ void Engine::Run() {
 
         double target = (total + cueOut) * fade + softF + stabF;
 
-        if (pulse_) { pulse_ = false; pulseTicks = 300; }
-        if (pulseTicks > 0) { --pulseTicks; target = 0.15; }  // positive = should turn wheel RIGHT
+        // Test pulse: pushes the wheel RIGHT physically (needs the calibrated direction; refused without).
+        if (pulse_.exchange(false) && s.dirSign != 0) { pulseTicks = 300; pulseSign = s.dirSign; }
+        if (pulseTicks > 0) { --pulseTicks; target = TestPulseDI(pulseSign); }
 
         // Direction calibration: push +0.12 for ~0.4 s and see which way the wheel moves.
-        if (calib_ && wheel.IsOpen()) { calib_ = false; calibTicks = (int)(0.4 / dt); calibStartX = lastX; }
+        if (calib_.exchange(false)) {
+            if (wheel.IsOpen()) { calibTicks = (int)(0.4 / dt); calibStartX = lastX; pulseTicks = 0; }
+            else calibResult_ = 98;   // no wheel: never leave it pending (it would push when one appears)
+        }
         if (calibTicks > 0) {
             target = 0.12;
             if (--calibTicks == 0) {
@@ -320,8 +338,7 @@ void Engine::Run() {
         // ---- recorder ----
         double req = recordReq_.exchange(0);
         if (req > 0 && !rec) {
-            wchar_t path[MAX_PATH]; GetModuleFileNameW(nullptr, path, MAX_PATH);
-            std::wstring dir(path); dir = dir.substr(0, dir.find_last_of(L"\\/") + 1) + L"logs";
+            std::wstring dir = SettingsDir() + L"logs";
             CreateDirectoryW(dir.c_str(), nullptr);
             SYSTEMTIME tm; GetLocalTime(&tm);
             wchar_t name[64];
@@ -345,7 +362,7 @@ void Engine::Run() {
                 t.brake, t.throttle, 0.5 * (t.gripFract[0] + t.gripFract[1]), t.frontRideHeight,
                 s.autoStrength ? at.RefNm(ir ? s.refTorqueIrNm : s.refTorqueNm) : (double)(ir ? s.refTorqueIrNm : s.refTorqueNm), at.UsOnsetDeg(), at.OsDeadbandDeg(), wobble);
             recT += dt; recLeft -= dt;
-            if (recLeft <= 0) { fclose(rec); rec = nullptr; recLeft = 0; }
+            if (recLeft <= 0) { fclose(rec); rec = nullptr; recLeft = 0; ++recSeq_; }
         }
         recordLeft_ = recLeft;
 
@@ -360,7 +377,11 @@ void Engine::Run() {
             st_.output = (float)out; st_.baseNorm = (float)baseNorm; st_.baseNm = (float)baseNm;
             st_.clipPct = clipPct; st_.damper = (float)damp; st_.loopHz = loopHz;
             st_.road = (float)road; st_.curb = (float)curb; st_.slip = (float)slip; st_.abs = (float)absFx; st_.audio = (float)audio;
-            st_.wheelName = wheel.IsOpen() ? wheel.Name() : L"(no FFB wheel matching '" + s.deviceMatch + L"')";
+            st_.wheelName = wheel.IsOpen() ? wheel.Name()
+                : devs.Seq() == 0 ? std::wstring(L"(looking for wheels...)")
+                : !s.deviceGuid.empty() ? L"(chosen wheel " + s.deviceGuid + L" not found)"
+                : L"(no FFB wheel matching '" + s.deviceMatch + L"')";
+            st_.wheelGuid = wheel.IsOpen() ? wheel.GuidStr() : std::wstring();
             st_.vjoyStatus = s.vjoyPassthrough ? vjoy.Status() : L"passthrough off";
             st_.reason = reason;
             st_.rf = rfo;
@@ -369,7 +390,7 @@ void Engine::Run() {
             st_.dataAgeMs = (float)std::min(age * 1000.0, 99999.0);
         }
     }
-    if (rec) fclose(rec);
+    if (rec) { fclose(rec); ++recSeq_; }
     wheel.StopAll(); wheel.Close(); vjoy.Close();
     if (timer) CloseHandle(timer);
     timeEndPeriod(1);

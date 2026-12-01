@@ -13,12 +13,7 @@ static const double kPeakNorm = 1.9;
 static const size_t kTorqueN = 6000;  // ~60 s of driving at 100 Hz
 static const size_t kOsN = 3000;      // ~30 s of cornering
 
-static std::wstring IniPath() {
-    wchar_t buf[MAX_PATH];
-    GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    std::wstring p(buf);
-    return p.substr(0, p.find_last_of(L"\\/") + 1) + L"autotune.ini";
-}
+static std::wstring IniPath() { return SettingsDir() + L"autotune.ini"; }   // next to myffb.ini
 static std::wstring Section(const std::string& car) {
     std::wstring s;
     for (char c : car) s += (c == '[' || c == ']' || c == '=') ? L'_' : (wchar_t)(unsigned char)c;

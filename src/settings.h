@@ -32,7 +32,9 @@ struct Settings {
     float hsDamping     = 0.15f;   // fades in from ~55 to ~180 km/h
     float parkingForce  = 0.5f;    // scales LMU torque below ~20 km/h (LMU's parked tyres are very stiff)
     bool  useGameFfb    = false; // base signal: false = mSteeringShaftTorque, true = generic.FFBTorque
-    bool  invert        = true;  // flip force direction (correct for MOZA R9 + LMU)
+    // Force direction (dirModel 2): both games send total * dirSign, then invert flips it once more.
+    // The game torque is in "+ pushes the wheel right" units, so invert is normally off.
+    bool  invert        = false; // extra flip on top of the calibrated direction
     float masterLimit   = 1.00f; // hard cap on output (safety)
     bool  vjoyPassthrough = true;
 
@@ -56,15 +58,29 @@ struct Settings {
     float rotGT         = 400.f; // GT3 / GTE
     float rotProto      = 360.f; // Hypercar / LMP2 / LMP3
     float softLock      = 1.0f;  // bump-stop strength
-    int   dirSign       = -1;    // +1: positive DI force turns wheel right, -1: left, 0: not calibrated
+    int   dirSign       = 0;     // +1: positive DI force turns wheel right, -1: left, 0: not calibrated (no forces)
     int   vjoyId        = 1;
     // iRacing: which way SteeringWheelTorque pushes, learned from cornering (0 = not learned yet).
     // +1 = positive torque pushes the wheel right.
     int   irTorqueSign  = 0;
     std::wstring deviceMatch = L"MOZA";
+    std::wstring deviceGuid;     // DirectInput instance GUID "{...}" of the chosen wheel; empty = use deviceMatch
 };
 
-std::wstring SettingsPath();             // myffb.ini next to the exe
-bool LoadSettings(Settings& s);          // false if no file yet (defaults kept)
+// Where myffb.ini, autotune.ini and logs\ live. Set once at startup, before any thread starts.
+// Standalone default: %APPDATA%\MyFFB. Apex passes --settings-dir.
+void SetSettingsDir(const std::wstring& dir);   // creates the folder if needed
+const std::wstring& SettingsDir();
+std::wstring DefaultSettingsDir();              // %APPDATA%\MyFFB
+std::wstring ExeDir();                          // folder of MyFFB.exe, with trailing backslash
+// First run of the standalone app in dir: copy myffb.ini / autotune.ini / logs\* from next to
+// the exe (copy, never move; existing files are never overwritten). Returns true if myffb.ini was copied.
+bool CopyLegacySettings(const std::wstring& dir);
+
+std::wstring SettingsPath();             // <settings dir>\myffb.ini
+// false if no file yet (s untouched). A legacy file (no dirModel key) has its direction migrated
+// and the migrated invert + dirModel=2 written back; *migrated says so.
+bool LoadSettings(Settings& s, bool* migrated = nullptr);
+void ApplyNewUserDefaults(Settings& s);  // no myffb.ini yet: safe first-run values
 void SaveSettings(const Settings& s);
 void SaveIrTorqueSign(int sign);         // just that one key (doesn't save unsaved slider changes)

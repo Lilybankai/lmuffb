@@ -2,16 +2,24 @@
 
 static const UINT HID_USAGE_X = 0x30;
 
+static const wchar_t* kDllPaths[] = {
+    L"vJoyInterface.dll",
+    L"C:\\Program Files\\vJoy\\x64\\vJoyInterface.dll",
+    L"C:\\Program Files\\vJoy\\vJoyInterface.dll",
+};
+
+bool VJoy::DllPresent() {
+    wchar_t found[MAX_PATH];
+    if (SearchPathW(nullptr, kDllPaths[0], nullptr, MAX_PATH, found, nullptr)) return true;
+    for (int i = 1; i < 3; ++i) if (GetFileAttributesW(kDllPaths[i]) != INVALID_FILE_ATTRIBUTES) return true;
+    return false;
+}
+
 bool VJoy::Open(int id) {
     Close();
     id_ = id;
     if (!dll_) {
-        const wchar_t* paths[] = {
-            L"vJoyInterface.dll",
-            L"C:\\Program Files\\vJoy\\x64\\vJoyInterface.dll",
-            L"C:\\Program Files\\vJoy\\vJoyInterface.dll",
-        };
-        for (auto p : paths) if ((dll_ = LoadLibraryW(p))) break;
+        for (auto p : kDllPaths) if ((dll_ = LoadLibraryW(p))) break;
         if (!dll_) { status_ = L"vJoy not installed (vJoyInterface.dll missing)"; return false; }
         enabled_   = (FnEnabled)GetProcAddress(dll_, "vJoyEnabled");
         status_fn_ = (FnStatus)GetProcAddress(dll_, "GetVJDStatus");

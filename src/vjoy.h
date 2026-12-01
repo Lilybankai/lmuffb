@@ -10,6 +10,7 @@ public:
     bool IsOpen() const { return owned_; }
     void SetSteering(long x);   // x in -32768..32767
     std::wstring Status() const { return status_; }
+    static bool DllPresent();   // vJoyInterface.dll found (file check only, nothing loaded)
 private:
     HMODULE dll_ = nullptr;
     int id_ = 1;

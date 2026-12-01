@@ -4,7 +4,7 @@
 #include "settings.h"
 #include "telemetry.h"
 
-// Live auto-tuning, learned and saved per car (autotune.ini next to the exe):
+// Live auto-tuning, learned and saved per car (autotune.ini in the settings folder):
 //  1. Auto strength   : torque reference from the car's real peak torques (p98)
 //  2. Wobble guard    : detects self-oscillation of the wheel and adds damping until it stops
 //  3. Understeer onset: front slip angle where steering torque (per unit load) peaks

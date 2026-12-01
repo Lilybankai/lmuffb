@@ -28,7 +28,7 @@ struct EngineStatus {
     int    vehClass = 255;
     RealFeelOut rf;
     AutoTuneStatus at;
-    std::wstring wheelName, vjoyStatus, reason;
+    std::wstring wheelName, wheelGuid, vjoyStatus, reason;
 };
 
 class Engine {
@@ -40,22 +40,24 @@ public:
     EngineStatus Status();
     void SetEnabled(bool e) { enabled_ = e; }
     bool Enabled() const { return enabled_; }
-    void TestPulse() { pulse_ = true; }
+    void TestPulse() { pulse_ = true; }       // refused by the engine while dirSign == 0
     void Reconnect() { reconnect_ = true; }
     void Calibrate() { calib_ = true; }
     void Record(double seconds) { recordReq_ = seconds; }
     void ResetAutoTune() { resetAt_ = true; }   // forget what was learned for the current car
     double RecordingLeft() const { return recordLeft_; }
     std::wstring LastLog() { std::lock_guard<std::mutex> g(stm_); return lastLog_; }
-    // Result of the last calibration: +1 / -1 = success, 99 = failed (wheel didn't move), 0 = none pending.
+    // Result of the last calibration: +1 / -1 = success, 99 = failed (wheel didn't move), 98 = no wheel, 0 = none pending.
     int TakeCalibResult() { return calibResult_.exchange(0); }
+    // +1 every time a recording file is closed (its path is LastLog()).
+    int RecordedSeq() const { return recSeq_; }
 private:
     void Run();
     HWND hwnd_ = nullptr;
     Telemetry* tel_ = nullptr;
     std::thread th_;
     std::atomic<bool> run_{false}, enabled_{true}, pulse_{false}, reconnect_{true}, calib_{false};
-    std::atomic<int> calibResult_{0};
+    std::atomic<int> calibResult_{0}, recSeq_{0};
     std::atomic<bool> resetAt_{false};
     std::atomic<double> recordReq_{0}, recordLeft_{0};
     std::wstring lastLog_;
