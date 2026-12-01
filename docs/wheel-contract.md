@@ -97,7 +97,7 @@ invert=1 dirSign=-1, migrates to invert=0 and must feel identical — unit test 
   "enabled": true,
   "reason": "sending forces",   // MyFFB's one-line FFB state, human readable
   "calibrated": true,           // dirSign != 0
-  "wheel":  { "open": true, "name": "MOZA R9 Base" },
+  "wheel":  { "open": true, "name": "MOZA R9 Base", "fxRestarts": 0 },   // fxRestarts: effects restarted after the wheel was lost (diagnostic)
   "vjoy":   { "installed": true, "open": true, "text": "vJoy 1 active" },
   "car": "iRacing BMW M4 GT3", "carClass": "GT3",
   "rotationDeg": 400, "carLockDeg": 540,        // carLockDeg 0 = unknown / LMU

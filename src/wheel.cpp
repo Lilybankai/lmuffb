@@ -142,9 +142,27 @@ void Wheel::SetForce(float f) {
     e.dwFlags = DIEFF_CARTESIAN | DIEFF_OBJECTOFFSETS;
     e.cbTypeSpecificParams = sizeof(cf); e.lpvTypeSpecificParams = &cf;
     HRESULT hr = cf_->SetParameters(&e, DIEP_TYPESPECIFICPARAMS | DIEP_NORESTART);
-    if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED || hr == DIERR_NOTEXCLUSIVEACQUIRED) {
-        dev_->Acquire(); cf_->Start(1, 0); lastMag_ = 0x7fffffff;
+    if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED || hr == DIERR_NOTEXCLUSIVEACQUIRED) Reacquire();
+}
+
+void Wheel::Reacquire() {
+    if (!dev_ || FAILED(dev_->Acquire())) return;   // still owned elsewhere: try again next tick
+    if (cf_) cf_->Start(1, 0);
+    if (damper_) damper_->Start(1, 0);
+    lastMag_ = 0x7fffffff; lastDamp_ = -1;            // resend both values on the next tick
+    ++restarts_;
+}
+
+int Wheel::Watchdog() {
+    int n = 0;
+    for (IDirectInputEffect* fx : { cf_, damper_ }) {
+        DWORD flags = 0;
+        if (fx && SUCCEEDED(fx->GetEffectStatus(&flags)) && !(flags & DIEGES_PLAYING)) {
+            if (SUCCEEDED(fx->Start(1, 0))) ++n;
+        }
     }
+    if (n) { lastMag_ = 0x7fffffff; lastDamp_ = -1; restarts_ += n; }
+    return n;
 }
 
 void Wheel::SetDamper(float coef) {
@@ -167,7 +185,7 @@ bool Wheel::ReadSteering(long& x) {
     dev_->Poll();
     DIJOYSTATE2 st{};
     HRESULT hr = dev_->GetDeviceState(sizeof(st), &st);
-    if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED) { dev_->Acquire(); return false; }
+    if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED) { Reacquire(); return false; }
     if (FAILED(hr)) return false;
     x = st.lX;
     return true;

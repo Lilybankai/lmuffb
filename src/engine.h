@@ -22,6 +22,7 @@ struct EngineStatus {
     float  road = 0, curb = 0, slip = 0, abs = 0, audio = 0;
     float  loopHz = 0;
     float  dataAgeMs = 0;
+    int    fxRestarts = 0;          // effects restarted after the wheel was lost or reset (diagnostic)
     float  steerDeg = 0;        // physical wheel angle (deg, + = right)
     float  rotation = 0;        // active lock-to-lock rotation
     float  softLock = 0;        // bump-stop force

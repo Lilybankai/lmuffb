@@ -76,7 +76,7 @@ void Engine::Run() {
     // Steering / soft lock / calibration
     long lastX = 0; double lastDeg = 0, velF = 0;
     int calibTicks = 0; long calibStartX = 0;
-    int64_t lastTick = Qpc();
+    int64_t lastTick = Qpc(), lastWatchdog = 0;
     // Recorder (one CSV row per engine tick while recording)
     FILE* rec = nullptr; double recLeft = 0, recT = 0;
     int clipCount = 0, tickCount = 0; int64_t rateT0 = Qpc();
@@ -328,6 +328,7 @@ void Engine::Run() {
         target = Clamp(target, -lim, lim);
         out += Clamp(target - out, -0.05, 0.05); // slew limit: full scale in 20 ms
         wheel.SetForce((float)out);
+        if (wheel.IsOpen() && (tickNow - lastWatchdog) / QpcFreq() > 0.5) { wheel.Watchdog(); lastWatchdog = tickNow; }
 
         // Damper: AC EVO "Dynamic damping" (low speed weighted) with a minimum floor.
         double lowSpeed = 1.0 / (1.0 + speed / 10.0);
@@ -388,6 +389,7 @@ void Engine::Run() {
             st_.at = at.Status();
             st_.steerDeg = (float)deg; st_.rotation = (float)rot; st_.softLock = (float)softF; st_.vehClass = t.vehClass;
             st_.dataAgeMs = (float)std::min(age * 1000.0, 99999.0);
+            st_.fxRestarts = wheel.Restarts();
         }
     }
     if (rec) { fclose(rec); ++recSeq_; }

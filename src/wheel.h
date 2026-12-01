@@ -57,11 +57,21 @@ public:
     void SetDamper(float coef);    // 0..1
     bool ReadSteering(long& x);    // -32768..32767
     void StopAll();
+    // Restarts an effect that is no longer playing (another app reset the device, the driver dropped
+    // it). Call a couple of times a second. Returns how many effects it had to restart.
+    int  Watchdog();
+    int  Restarts() const { return restarts_; }
 private:
+    // Re-acquire after DIERR_INPUTLOST / NOTACQUIRED and restart both effects: losing the
+    // acquisition stops every effect, and a later SetParameters(DIEP_NORESTART) succeeds on a
+    // stopped effect without playing it. Before this, ReadSteering re-acquired WITHOUT restarting,
+    // so the wheel went quiet until MyFFB was restarted (the "flick the switch off and on" bug).
+    void Reacquire();
     IDirectInput8W* di_ = nullptr;
     IDirectInputDevice8W* dev_ = nullptr;
     IDirectInputEffect* cf_ = nullptr;
     IDirectInputEffect* damper_ = nullptr;
     std::wstring name_, guidStr_;
     long lastMag_ = 0x7fffffff, lastDamp_ = -1;
+    int restarts_ = 0;
 };

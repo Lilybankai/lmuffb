@@ -247,7 +247,7 @@ void EmitStatus() {
         .Bool("enabled", g_eng.Enabled())
         .Str("reason", e.reason)
         .Bool("calibrated", g_set.dirSign != 0);
-    w.Begin("wheel").Bool("open", e.wheelOpen).Str("name", e.wheelOpen ? e.wheelName : std::wstring()).End();
+    w.Begin("wheel").Bool("open", e.wheelOpen).Str("name", e.wheelOpen ? e.wheelName : std::wstring()).Int("fxRestarts", e.fxRestarts).End();
     w.Begin("vjoy").Bool("installed", g_vjoyInstalled).Bool("open", e.vjoyOpen).Str("text", e.vjoyStatus).End();
     w.Str("car", connected ? std::string(t.car, strnlen(t.car, sizeof(t.car))) : std::string())
      .Str("carClass", !connected ? "" : ir ? std::string(t.carClass, strnlen(t.carClass, sizeof(t.carClass))) : std::string(LmuClassName(t.vehClass)))
