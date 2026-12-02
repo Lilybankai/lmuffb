@@ -7,8 +7,8 @@
 // without it).
 //
 // Safety: every run uses a fresh folder under %TEMP% as --settings-dir (never build\ and never
-// %APPDATA%\MyFFB). The test refuses to run if a MOZA device is plugged in or another MyFFB is
-// running. Forces can't become active anyway: a fresh settings dir is uncalibrated (dirSign 0) and
+// %APPDATA%\MyFFB). The test refuses to run if a wheel is plugged in (by name or wheel-maker USB
+// vendor ID) or another MyFFB is running, unless APEXTEST_ALLOW_WHEEL=1. Forces can't become active anyway: a fresh settings dir is uncalibrated (dirSign 0) and
 // `calibrate` is only sent when no force-feedback wheel is listed.
 'use strict';
 const { spawn, execFileSync } = require('child_process');
@@ -32,11 +32,27 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---------------------------------------------------------------------------
 function guards() {
   if (!fs.existsSync(exe)) { console.error(`no exe at ${exe}`); process.exit(2); }
+  // A wheel doesn't always carry its brand in the device name (a MOZA R12 shows up only as
+  // "HID-compliant game controller"), so also match the USB vendor IDs of wheel makers:
+  // 346E MOZA, 0EB7 Fanatec, 046D Logitech, 044F Thrustmaster, 16D0 Simucube/Simagic,
+  // 2433 Asetek, 3416 Cammus, 0483 Simagic (STM).
+  const allow = process.env.APEXTEST_ALLOW_WHEEL === '1';
   const ps = execFileSync('powershell', ['-NoProfile', '-Command',
-    "Get-PnpDevice -PresentOnly | Where-Object FriendlyName -match 'MOZA' | Select-Object -ExpandProperty FriendlyName"], { encoding: 'utf8' }).trim();
-  if (ps) { console.error(`A MOZA device is plugged in (${ps.split(/\r?\n/).join(', ')}): refusing to run.`); process.exit(2); }
-  console.log('guard: no MOZA device present');
+    "Get-PnpDevice -PresentOnly | Where-Object { $_.FriendlyName -match 'MOZA' -or " +
+    "$_.InstanceId -match 'VID_(346E|0EB7|046D|044F|16D0|2433|3416|0483)&' } | " +
+    "ForEach-Object { $_.FriendlyName + ' [' + $_.InstanceId + ']' }"], { encoding: 'utf8' }).trim();
+  if (ps && !allow) {
+    console.error('A wheel or other force-feedback-capable device looks plugged in:\n  ' + ps.split(/\r?\n/).join('\n  ') +
+      '\nRefusing to run: a test instance could take the wheel from a running sim. Unplug it, or set' +
+      ' APEXTEST_ALLOW_WHEEL=1 when nobody is driving.');
+    process.exit(2);
+  }
+  console.log(ps ? 'guard: wheel present, allowed by APEXTEST_ALLOW_WHEEL=1' : 'guard: no wheel present');
   const tl = execFileSync('tasklist', ['/FI', 'IMAGENAME eq MyFFB.exe', '/NH'], { encoding: 'utf8' });
+  if (/MyFFB\.exe/i.test(tl) && !allow) {
+    console.error('Another MyFFB.exe is running (someone may be driving): refusing to run. Set APEXTEST_ALLOW_WHEEL=1 to override.');
+    process.exit(2);
+  }
   if (/MyFFB\.exe/i.test(tl)) {
     // Someone's MyFFB is open (it holds the single-instance mutex). Leave it alone: run these
     // instances under a test-only mutex name, and check the real clash against that one.
