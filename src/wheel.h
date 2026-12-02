@@ -62,7 +62,16 @@ public:
     // it). Call a couple of times a second. Returns how many effects it had to restart.
     int  Watchdog();
     int  Restarts() const { return restarts_; }
+    // Close and open the same wheel again: fresh acquisition and newly created effects, which is
+    // what restarting MyFFB did. LMU mutes, pauses and "restarts" force feedback on the wheel when
+    // the driver leaves or rejoins the car and when its window regains focus, even with its own FFB
+    // switched off for that wheel, and afterwards MyFFB's effects can stay silent while every call
+    // still succeeds (2026-12-02, MOZA R12). Returns false (wheel left closed, to be reopened by
+    // the normal retry) if the wheel can't be taken back yet.
+    bool Reopen();
 private:
+    // SETACTUATORSON + CONTINUE, then download and start both effects again.
+    void Kick();
     // Re-acquire after DIERR_INPUTLOST / NOTACQUIRED and restart both effects: losing the
     // acquisition stops every effect, and a later SetParameters(DIEP_NORESTART) succeeds on a
     // stopped effect without playing it. Before this, ReadSteering re-acquired WITHOUT restarting,
@@ -75,4 +84,9 @@ private:
     std::wstring name_, guidStr_;
     long lastMag_ = 0x7fffffff, lastDamp_ = -1;
     int restarts_ = 0;
+    WheelInfo info_{};
+    HWND hwnd_ = nullptr;
+    bool needKick_ = false;        // an effect call failed in a way re-acquiring doesn't cover
+    bool kickedForState_ = false;  // last Watchdog kicked because the device said paused/actuators off
+    bool ignoreState_ = false;     // ...and the flag was still set afterwards: this driver misreports it
 };

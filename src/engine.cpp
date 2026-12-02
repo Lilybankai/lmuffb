@@ -16,6 +16,19 @@ static int64_t Qpc() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.Qu
 static double QpcFreq() { static double f = [] { LARGE_INTEGER x; QueryPerformanceFrequency(&x); return (double)x.QuadPart; }(); return f; }
 template <class T> static T Clamp(T v, T lo, T hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
+// True if the process is Le Mans Ultimate (its window took the foreground). Cached per pid.
+static bool IsLmuProcess(DWORD pid) {
+    static DWORD lastPid = 0; static bool lastRes = false;
+    if (pid == lastPid) return lastRes;
+    lastPid = pid; lastRes = false;
+    if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        wchar_t path[MAX_PATH]; DWORD n = MAX_PATH;
+        if (QueryFullProcessImageNameW(h, 0, path, &n)) lastRes = wcsstr(path, L"Le Mans Ultimate") != nullptr;
+        CloseHandle(h);
+    }
+    return lastRes;
+}
+
 void Engine::Start(HWND hwnd, Telemetry* tel) {
     hwnd_ = hwnd; tel_ = tel;
     run_ = true;
@@ -77,6 +90,7 @@ void Engine::Run() {
     long lastX = 0; double lastDeg = 0, velF = 0;
     bool calibOn = false, calibHaveStart = false; int calibReads = 0; long calibStartX = 0; int64_t calibEnd = 0;
     int64_t lastTick = Qpc(), lastWatchdog = 0;
+    int64_t reopenAt = 0, lastFgCheck = 0; DWORD fgPid = 0; bool lmuInCar = false;
     // Recorder (one CSV row per engine tick while recording)
     FILE* rec = nullptr; double recLeft = 0, recT = 0;
     int clipCount = 0, tickCount = 0; int64_t rateT0 = Qpc();
@@ -124,6 +138,29 @@ void Engine::Run() {
 
         // ---- telemetry ----
         TelemSnap t = tel_->Get();
+
+        // LMU mutes / pauses / restarts force feedback on the wheel when the driver leaves or
+        // rejoins the car and when its window regains focus (its trace logs "Muting Force Feedback
+        // on MOZA R12 ..." even with its own FFB off for that wheel). Afterwards MyFFB's effects
+        // could stay silent until MyFFB was restarted. So a second after each of those moments,
+        // reopen the wheel: the same thing the restart did.
+        if (t.sim == Sim::LMU) {
+            bool inCar = t.onTrack && t.optionsLocation == 3;
+            if (inCar && !lmuInCar) reopenAt = tickNow + (int64_t)(1.0 * QpcFreq());
+            lmuInCar = inCar;
+            if ((tickNow - lastFgCheck) / QpcFreq() > 0.25) {
+                lastFgCheck = tickNow;
+                DWORD pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+                if (pid != fgPid) {
+                    fgPid = pid;
+                    if (pid && IsLmuProcess(pid) && inCar) reopenAt = tickNow + (int64_t)(1.0 * QpcFreq());
+                }
+            }
+        } else lmuInCar = false;
+        if (reopenAt && tickNow >= reopenAt) {
+            reopenAt = 0;
+            if (wheel.IsOpen() && !wheel.Reopen()) lastWheelTry = tickNow;   // retried by the open loop
+        }
 
         // ---- steering: physical wheel -> vJoy, scaled to the per-class rotation ----
         long x;

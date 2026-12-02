@@ -86,12 +86,14 @@ void DeviceList::Run() {
 // Wheel
 // ---------------------------------------------------------------------------
 bool Wheel::Open(HWND hwnd, const WheelInfo& w) {
+    WheelInfo keep = w;   // w may be info_ itself (Reopen)
     Close();
+    info_ = keep; hwnd_ = hwnd; needKick_ = kickedForState_ = false;
     if (FAILED(DirectInput8Create(GetModuleHandleW(nullptr), DIRECTINPUT_VERSION, IID_IDirectInput8W, (void**)&di_, nullptr))) {
         di_ = nullptr; return false;
     }
     name_ = w.name; guidStr_ = w.guidStr;
-    if (FAILED(di_->CreateDevice(w.guid, &dev_, nullptr))) { Close(); return false; }
+    if (FAILED(di_->CreateDevice(info_.guid, &dev_, nullptr))) { Close(); return false; }
     dev_->SetDataFormat(&c_dfDIJoystick2);
     if (FAILED(dev_->SetCooperativeLevel(hwnd, DISCL_EXCLUSIVE | DISCL_BACKGROUND))) { Close(); return false; }
 
@@ -146,6 +148,25 @@ void Wheel::SetForce(float f) {
     e.cbTypeSpecificParams = sizeof(cf); e.lpvTypeSpecificParams = &cf;
     HRESULT hr = cf_->SetParameters(&e, DIEP_TYPESPECIFICPARAMS | DIEP_NORESTART);
     if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED || hr == DIERR_NOTEXCLUSIVEACQUIRED) Reacquire();
+    else if (FAILED(hr)) needKick_ = true;   // e.g. the device was reset under us: fixed by Watchdog
+}
+
+void Wheel::Kick() {
+    dev_->SendForceFeedbackCommand(DISFFC_SETACTUATORSON);
+    dev_->SendForceFeedbackCommand(DISFFC_CONTINUE);
+    for (IDirectInputEffect* fx : { cf_, damper_ }) if (fx) { fx->Download(); fx->Start(1, 0); }
+    lastMag_ = 0x7fffffff; lastDamp_ = -1;
+    needKick_ = false;
+    ++restarts_;
+}
+
+bool Wheel::Reopen() {
+    if (!dev_) return false;
+    WheelInfo w = info_; HWND h = hwnd_;
+    int keep = restarts_;
+    bool ok = Open(h, w);
+    restarts_ = keep + 1;
+    return ok;
 }
 
 void Wheel::Reacquire() {
@@ -158,6 +179,18 @@ void Wheel::Reacquire() {
 
 int Wheel::Watchdog() {
     int n = 0;
+    if (!dev_) return 0;
+    DWORD st = 0;
+    HRESULT hr = dev_->GetForceFeedbackState(&st);
+    if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED || hr == DIERR_NOTEXCLUSIVEACQUIRED) { Reacquire(); return 0; }
+    bool stateBad = SUCCEEDED(hr) && (st & (DIGFFS_PAUSED | DIGFFS_ACTUATORSOFF)) != 0;
+    if (kickedForState_ && stateBad) ignoreState_ = true;   // kicking didn't clear it: don't loop
+    kickedForState_ = false;
+    if (needKick_ || (stateBad && !ignoreState_)) {
+        kickedForState_ = stateBad;
+        Kick();
+        return 1;
+    }
     for (IDirectInputEffect* fx : { cf_, damper_ }) {
         DWORD flags = 0;
         if (fx && SUCCEEDED(fx->GetEffectStatus(&flags)) && !(flags & DIEGES_PLAYING)) {
@@ -200,6 +233,7 @@ void Wheel::StopAll() {
 }
 
 void Wheel::Close() {
+    // info_ / hwnd_ are kept so Reopen() can open the same wheel again.
     if (cf_) { cf_->Stop(); cf_->Release(); cf_ = nullptr; }
     if (damper_) { damper_->Stop(); damper_->Release(); damper_ = nullptr; }
     if (dev_) { dev_->Unacquire(); dev_->Release(); dev_ = nullptr; }
