@@ -41,5 +41,7 @@ static const SliderDef kSliders[] = {
     // --- iRacing only ---
     { L"iRacing latency compensation", &Settings::irLead,  0.f, 1.f,  0.05f, L"%.0f%%", 100.f },
     { L"iRacing road & tyre detail",   &Settings::irDetail, 0.f, 2.f, 0.05f, L"%.0f%%", 100.f },
+    // --- LMU only ---
+    { L"LMU spike limiter",     &Settings::lmuSpikeLimiter, 0.f, 1.f, 0.05f, L"%.0f%%", 100.f },
 };
 static const int kNum = sizeof(kSliders) / sizeof(kSliders[0]);

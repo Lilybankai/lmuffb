@@ -66,6 +66,10 @@ struct Settings {
     // iRacing only (irlead.h, engine.cpp):
     float irLead   = 1.0f;   // latency compensation: 0 = play the torque a frame late (old), 1 = full lead
     float irDetail = 1.0f;   // road and tyre detail above 6 Hz: 1 = as iRacing sends it, 0 = body only
+    // LMU only (lmuspike.h, engine.cpp): how the 100 Hz shaft torque's single-frame spikes are handled.
+    // 0 = average the last two frames (the original handling), 1 = spike limiter (5 ms less delay,
+    // half the largest knocks). In between blends the two.
+    float lmuSpikeLimiter = 0.0f;
     std::wstring deviceMatch = L"MOZA";
     std::wstring deviceGuid;     // DirectInput instance GUID "{...}" of the chosen wheel; empty = use deviceMatch
 };

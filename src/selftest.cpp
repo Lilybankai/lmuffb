@@ -12,6 +12,7 @@
 #include "direction.h"
 #include "irderive.h"
 #include "irlead.h"
+#include "lmuspike.h"
 #include "realfeel.h"
 #include "json.h"
 #include "settings.h"
@@ -285,6 +286,51 @@ void TestIrLead() {
     one.Frame(s1, 1, aux);
     Check(!one.Ready(), "no 360 Hz samples: no lead");
 }
+void TestLmuSpike() {
+    Out("-- LMU spike limiter");
+    const double PI = 3.14159265358979;
+    // smooth torque: 5 Nm at 1.5 Hz + 2 Nm at 0.4 Hz, 100 Hz frames
+    auto x = [&](int k) { return 5.0 * sin(2 * PI * 1.5 * k / 100.0) + 2.0 * sin(2 * PI * 0.4 * k / 100.0); };
+    {
+        LmuSpike off; unsigned rng = 12345; double prev = 0; bool exact = true;
+        for (int k = 0; k < 500; ++k) {
+            rng = rng * 1103515245u + 12345u;
+            double v = x(k) + ((rng >> 8) % 2000) / 100.0 - 10.0;   // +-10 Nm of noise
+            double o = off.Push(v, 0.0);
+            if (k > 0 && o != 0.5 * (v + prev)) exact = false;
+            prev = v;
+        }
+        Check(exact, "amount 0: exactly the old 2-frame average");
+    }
+    LmuSpike on, avg;
+    double errOn = 0, errAvg = 0; int n = 0; bool untouched = true;
+    for (int k = 0; k < 600; ++k) {
+        double o = on.Push(x(k), 1.0), a = avg.Push(x(k), 0.0);
+        if (k >= 200) { if (o != x(k)) untouched = false; errOn += (o - x(k)) * (o - x(k)); errAvg += (a - x(k)) * (a - x(k)); ++n; }
+    }
+    Check(untouched, "amount 1: a smooth torque passes untouched (no delay)");
+    Check(errAvg > 0.01 && errOn == 0, F("amount 1: rms error vs the newest frame 0 Nm, average %.3f Nm", sqrt(errAvg / n)));
+    // single-frame spike of 30 Nm
+    double spikeOn = 0, spikeAvg = 0;
+    for (int k = 600; k < 603; ++k) {
+        double v = x(k) + (k == 601 ? 30.0 : 0.0);
+        spikeOn = std::max(spikeOn, fabs(on.Push(v, 1.0) - x(k)));
+        spikeAvg = std::max(spikeAvg, fabs(avg.Push(v, 0.0) - x(k)));
+    }
+    Check(spikeOn < 2.0 && spikeAvg > 14.0, F("30 Nm one-frame spike: %.1f Nm gets through (average: %.1f Nm)", spikeOn, spikeAvg));
+    // a real 20 Nm step that stays
+    int reach = -1;
+    for (int k = 603; k < 640; ++k) {
+        double o = on.Push(x(k) + 20.0, 1.0);
+        avg.Push(x(k) + 20.0, 0.0);
+        if (reach < 0 && fabs(o - (x(k) + 20.0)) < 0.5) reach = k - 603;
+    }
+    Check(reach >= 0 && reach <= 12, F("a real 20 Nm step after a calm stretch is followed within %d frames", reach));
+    LmuSpike nanTest; nanTest.Push(3.0, 1.0);
+    double nv = nanTest.Push(NAN, 1.0);
+    Check(std::isfinite(nv), "NaN torque is ignored");
+}
+
 } // namespace
 
 int RunSelfTest() {
@@ -297,6 +343,7 @@ int RunSelfTest() {
     TestJson();
     TestIrDerive();
     TestIrLead();
+    TestLmuSpike();
     RemoveDirectoryW(root.c_str());
     Out(F("%d passed, %d failed", g_pass, g_fail));
     return g_fail ? 1 : 0;

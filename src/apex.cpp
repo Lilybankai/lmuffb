@@ -172,6 +172,7 @@ const KeyDef kKeys[] = {
     KEY_B(autoStrength), KEY_B(wobbleGuard), KEY_B(autoUndersteer), KEY_B(autoOversteer),
     KEY_B(autoRotation), KEY_F(baseRotation), KEY_F(rotGT), KEY_F(rotProto), KEY_F(softLock),
     KEY_I(dirSign, -1, 1), KEY_I(irTorqueSign, -1, 1), KEY_F(irLead), KEY_F(irDetail),
+    KEY_F(lmuSpikeLimiter),
     KEY_S(deviceGuid), KEY_S(deviceMatch),
 };
 #undef KEY_F
