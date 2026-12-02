@@ -79,9 +79,13 @@ void AutoTune::OnFrame(const TelemSnap& t, double steerDeg, double steerVel, dou
     // 3. understeer: torque per unit front load, binned by front slip angle.
     // iRacing publishes no tyre load: there the curve is torque alone (its peak is still the
     // onset), with the front slip angle derived from the car's velocity (irderive.h).
-    const bool noLoad = t.sim == Sim::IRacing;
-    double load = noLoad ? 1000.0 : t.load[0] + t.load[1];
-    if (steady && (noLoad || load > 1000.0) && frontSA > 0.3) {
+    // LMU's mTireLoad reads 0 (2026-12-02, 911 GT3 R): the front pushrod forces stand in for it,
+    // and with neither the curve is torque alone too. (Before this the onset never learned in LMU.)
+    double load = t.load[0] + t.load[1];
+    if (load <= 1000.0) load = t.suspForce[0] + t.suspForce[1];
+    const bool noLoad = t.sim == Sim::IRacing || load <= 1000.0;
+    if (noLoad) load = 1000.0;
+    if (steady && frontSA > 0.3) {
         int b = (int)(frontSA / 0.5);
         if (b >= 0 && b < kBins) { usSum_[b] += fabs(t.shaftTorqueNm) / load * 1000.0; ++usCnt_[b]; }
     }

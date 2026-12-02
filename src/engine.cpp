@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "direction.h"
+#include "lmuspike.h"
 #include "realfeel.h"
 #include <algorithm>
 #include <cmath>
@@ -75,7 +76,8 @@ void Engine::Run() {
 
     // Interpolation state
     uint64_t lastFrame = 0; int64_t lastRecv = 0;
-    double prevBase = 0, curBase = 0, framePeriod = 0.01, lastRawNm = 0;
+    double prevBase = 0, curBase = 0, framePeriod = 0.01;
+    LmuSpike lmuSpike;
     uint64_t lastPhys = 0; int64_t lastPhysRecv = 0; double physPeriod = 0.01;
     double smooth = 0, irBody = 0;
     // Effect state (updated per telemetry frame)
@@ -201,11 +203,14 @@ void Engine::Run() {
             double per = lastRecv ? (t.recvQpc - lastRecv) / QpcFreq() : 0.01;
             framePeriod = Clamp(per, 0.002, 0.1);
             lastRecv = t.recvQpc; lastFrame = t.frame;
-            // 2-sample average: LMU's shaft torque carries a 50 Hz component that flips sign every
-            // frame (Nyquist at 100 Hz telemetry). Averaging two frames cancels it (~5 ms delay).
-            // iRacing's 360 Hz samples don't have it, so they're used as they are.
-            prevBase = curBase; curBase = ir ? t.shaftTorqueNm : 0.5 * (t.shaftTorqueNm + lastRawNm);
-            lastRawNm = t.shaftTorqueNm;
+            // LMU's 100 Hz shaft torque is a point sample of 400 Hz physics: kerb and bump vibration
+            // above 50 Hz folds into single-frame spikes. Spike limiter amount 0 = the original
+            // 2-frame average (halves them, ~5 ms delay on everything); 1 = limit only the outlier
+            // steps (lmuspike.h). iRacing's 360 Hz samples are used as they are.
+            if (ir) lmuSpike.Reset();
+            else if (per > 0.1 || !t.onTrack) lmuSpike.Reset();   // after a pause: no step from a stale frame
+            prevBase = curBase;
+            curBase = ir ? t.shaftTorqueNm : lmuSpike.Push(t.shaftTorqueNm, s.lmuSpikeLimiter, Clamp(per, 0.002, 0.1));
         }
         if (t.physFrame != lastPhys) {
             // Everything else runs once per full telemetry frame (LMU: every frame; iRacing: 60 Hz).

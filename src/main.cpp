@@ -266,7 +266,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             d.refTorqueNm = g_set.refTorqueNm; d.refTorqueIrNm = g_set.refTorqueIrNm; d.irTorqueSign = g_set.irTorqueSign; d.smoothingMs = g_set.smoothingMs; d.invert = g_set.invert;
             d.useGameFfb = g_set.useGameFfb; d.masterLimit = g_set.masterLimit; d.vjoyPassthrough = g_set.vjoyPassthrough;
             d.vjoyId = g_set.vjoyId; d.deviceMatch = g_set.deviceMatch; d.deviceGuid = g_set.deviceGuid;
-            d.centerBoost = g_set.centerBoost; d.prediction = g_set.prediction; d.hsDamping = g_set.hsDamping;
+            d.centerBoost = g_set.centerBoost; d.prediction = g_set.prediction; d.lmuSpikeLimiter = g_set.lmuSpikeLimiter; d.hsDamping = g_set.hsDamping;
             d.lowSpeedDamping = g_set.lowSpeedDamping; d.parkingForce = g_set.parkingForce;
             d.autoRotation = g_set.autoRotation; d.baseRotation = g_set.baseRotation; d.rotGT = g_set.rotGT;
             d.rotProto = g_set.rotProto; d.softLock = g_set.softLock; d.dirSign = g_set.dirSign;

@@ -124,6 +124,7 @@ bool LoadSettings(Settings& s, bool* migrated) {
     s.irTorqueSign   = RdSign(f, L"irTorqueSign", s.irTorqueSign);
     s.irLead         = RdF(f, L"irLead", s.irLead);
     s.irDetail       = RdF(f, L"irDetail", s.irDetail);
+    s.lmuSpikeLimiter= RdF(f, L"lmuSpikeLimiter", s.lmuSpikeLimiter);
     s.smoothingMs    = RdF(f, L"smoothingMs", s.smoothingMs);
     s.centerBoost    = RdF(f, L"centerBoost", s.centerBoost);
     s.prediction     = RdF(f, L"prediction", s.prediction);
@@ -193,6 +194,7 @@ void SaveSettings(const Settings& s) {
     WrF(f, L"irTorqueSign", (float)s.irTorqueSign);
     WrF(f, L"irLead", s.irLead);
     WrF(f, L"irDetail", s.irDetail);
+    WrF(f, L"lmuSpikeLimiter", s.lmuSpikeLimiter);
     WrF(f, L"smoothingMs", s.smoothingMs);
     WrF(f, L"centerBoost", s.centerBoost);
     WrF(f, L"prediction", s.prediction);
