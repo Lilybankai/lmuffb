@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "apex.h"
+#include "autotune.h"
 #include "direction.h"
 #include "irderive.h"
 #include "irlead.h"
@@ -331,6 +332,29 @@ void TestLmuSpike() {
     Check(std::isfinite(nv), "NaN torque is ignored");
 }
 
+void TestUndersteerNoLoad() {
+    Out("-- understeer onset learns without tyre load (LMU)");
+    // torque rises to a peak at 4 deg front slip and falls after it; LMU's mTireLoad reads 0
+    auto run = [&](double pushrodN, double* onset) {
+        AutoTune at;   // no SetCar: nothing is read from or written to autotune.ini
+        TelemSnap t; t.sim = Sim::LMU; t.onTrack = true; t.speedMs = 40; t.brake = 0;
+        t.suspForce[0] = t.suspForce[1] = pushrodN;
+        for (int rep = 0; rep < 3; ++rep)
+            for (int b = 1; b < 20; ++b)
+                for (int i = 0; i < 40; ++i) {
+                    double sa = b * 0.5 + 0.25;
+                    t.shaftTorqueNm = sa < 4.0 ? 5.0 * sa : 20.0 - 4.0 * (sa - 4.0);
+                    at.OnFrame(t, 30.0, 0.0, sa, sa);
+                }
+        AutoTuneStatus s = at.Status();
+        *onset = s.usOnsetDeg;
+        return s.usLearned;
+    };
+    double o1 = 0, o2 = 0;
+    bool l1 = run(3500.0, &o1), l2 = run(0.0, &o2);
+    Check(l1 && o1 > 3.5 && o1 < 5.0, F("front pushrod forces stand in for the load: onset %.2f deg (peak at 4)", o1));
+    Check(l2 && o2 > 3.5 && o2 < 5.0, F("no load at all: torque alone, onset %.2f deg", o2));
+}
 } // namespace
 
 int RunSelfTest() {
@@ -344,6 +368,7 @@ int RunSelfTest() {
     TestIrDerive();
     TestIrLead();
     TestLmuSpike();
+    TestUndersteerNoLoad();
     RemoveDirectoryW(root.c_str());
     Out(F("%d passed, %d failed", g_pass, g_fail));
     return g_fail ? 1 : 0;

@@ -35,6 +35,7 @@ struct TelemSnap {
     unsigned char surface[4] = {}; // LMU codes: 0 dry, 1 wet, 2 grass, 3 dirt, 4 gravel, 5 kerb
     double   vertDefl[4] = {};   // m
     double   suspDefl[4] = {};   // m
+    double   suspForce[4] = {};  // N, pushrod load (LMU publishes this; its mTireLoad reads 0)
     double   latPatchVel[4] = {}, lonPatchVel[4] = {};
     double   load[4] = {};
     double   latGroundVel[4] = {}, lonGroundVel[4] = {};

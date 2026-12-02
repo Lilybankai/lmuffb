@@ -112,6 +112,7 @@ bool Telemetry::RunLmu() {
                         snap_.latPatchVel[w] = wh.mLateralPatchVel;
                         snap_.lonPatchVel[w] = wh.mLongitudinalPatchVel;
                         snap_.load[w] = wh.mTireLoad;
+                        snap_.suspForce[w] = wh.mSuspForce;
                         snap_.latGroundVel[w] = wh.mLateralGroundVel;
                         snap_.lonGroundVel[w] = wh.mLongitudinalGroundVel;
                         snap_.wheelRot[w] = wh.mRotation;
