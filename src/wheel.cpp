@@ -51,6 +51,9 @@ static BOOL CALLBACK EnumCb(const DIDEVICEINSTANCEW* inst, void* ctx) {
     wchar_t g[64] = {};
     StringFromGUID2(w.guid, g, 64);
     w.guidStr = g;
+    wchar_t p[64] = {};
+    StringFromGUID2(inst->guidProduct, p, 64);
+    w.productStr = p;
     out->push_back(w);
     return DIENUM_CONTINUE;
 }

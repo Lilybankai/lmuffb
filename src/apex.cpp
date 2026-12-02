@@ -148,6 +148,11 @@ bool g_wheelsReply = false, g_wheelsEverSent = false;
 std::vector<std::wstring> g_wheelsSent;   // guid|name of the last list sent
 bool g_vjoyInstalled = false;
 ULONGLONG g_vjoyCheckAt = 0;
+// A calibration the engine was asked for and hasn't answered yet: 0 = none. The push is 0.4 s of
+// wall clock; if no result comes by this deadline (the engine loop stalled inside a DirectInput
+// call), Apex is told "timeout" and the engine is told to drop it, so a calibration always ends.
+ULONGLONG g_calibDeadline = 0;
+const ULONGLONG kCalibAnswerMs = 3000;
 
 // ---------------------------------------------------------------------------
 // Settings keys (contract section 4)
@@ -207,7 +212,8 @@ void EmitWheels(const std::vector<WheelInfo>& list) {
     JsonWriter w;
     w.Begin().Str("type", "wheels").BeginArr("list");
     for (size_t i = 0; i < list.size(); ++i)
-        w.Begin().Str("name", list[i].name).Str("guid", list[i].guidStr).Bool("selected", (int)i == sel).End();
+        w.Begin().Str("name", list[i].name).Str("guid", list[i].guidStr).Str("product", list[i].productStr)
+         .Bool("selected", (int)i == sel).End();
     w.EndArr().End();
     Emit(w);
     g_wheelsSent.clear();
@@ -344,7 +350,11 @@ void HandleCommand(const JsonObject& c) {
         else Log("warn", "enable: needs on (bool)");
     } else if (type == "calibrate") {
         if (!g_eng.Status().wheelOpen) EmitCalibration(false, 0, "no-wheel");
-        else { Log("info", "calibrating direction - hands off the wheel"); g_eng.Calibrate(); }
+        else {
+            Log("info", "calibrating direction - hands off the wheel");
+            g_eng.Calibrate();
+            g_calibDeadline = GetTickCount64() + kCalibAnswerMs;
+        }
     } else if (type == "testPulse") {
         if (g_set.dirSign == 0) Log("warn", "test pulse ignored: direction not calibrated");
         else if (!g_eng.Status().wheelOpen) Log("warn", "test pulse ignored: no wheel");
@@ -402,8 +412,9 @@ void Tick() {
         EmitSettings();
     }
 
-    // calibration result
+    // calibration result: every code the engine can give ends in exactly one `calibration` event
     int r = g_eng.TakeCalibResult();
+    if (r != 0) g_calibDeadline = 0;
     if (r == 1 || r == -1) {
         g_set.dirSign = r;
         g_eng.SetSettings(g_set);
@@ -412,6 +423,15 @@ void Tick() {
         EmitSettings();
     } else if (r == 99) EmitCalibration(false, 0, "wheel-didnt-move");
     else if (r == 98) EmitCalibration(false, 0, "no-wheel");
+    else if (r == 97) EmitCalibration(false, 0, "no-reading");
+    else if (r != 0) EmitCalibration(false, 0, "failed");
+    else if (g_calibDeadline && now >= g_calibDeadline) {
+        g_calibDeadline = 0;
+        g_eng.CancelCalibration();
+        EngineStatus es = g_eng.Status();
+        Log("warn", "calibration got no answer from the engine in 3 s (loop " + std::to_string((int)es.loopHz) + " Hz)");
+        EmitCalibration(false, 0, "timeout");
+    }
 
     // recording finished
     int rs = g_eng.RecordedSeq();

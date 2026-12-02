@@ -12,6 +12,7 @@
 struct WheelInfo {
     std::wstring name;
     std::wstring guidStr;   // "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}" (instance GUID)
+    std::wstring productStr; // product GUID, same format; first 8 hex digits are PID then VID (LMU stores this one)
     GUID guid{};
 };
 

@@ -75,7 +75,7 @@ void Engine::Run() {
     int pulseTicks = 0, pulseSign = 0;
     // Steering / soft lock / calibration
     long lastX = 0; double lastDeg = 0, velF = 0;
-    int calibTicks = 0; long calibStartX = 0;
+    bool calibOn = false, calibHaveStart = false; int calibReads = 0; long calibStartX = 0; int64_t calibEnd = 0;
     int64_t lastTick = Qpc(), lastWatchdog = 0;
     // Recorder (one CSV row per engine tick while recording)
     FILE* rec = nullptr; double recLeft = 0, recT = 0;
@@ -327,18 +327,32 @@ void Engine::Run() {
         if (pulse_.exchange(false) && s.dirSign != 0) { pulseTicks = 300; pulseSign = s.dirSign; }
         if (pulseTicks > 0) { --pulseTicks; target = TestPulseDI(pulseSign); }
 
-        // Direction calibration: push +0.12 for ~0.4 s and see which way the wheel moves.
+        // Direction calibration: push +0.12 for kCalibPushSec and see which way the wheel moves.
+        // Timed by the wall clock, not by loop ticks: dt is clamped to 5 ms, so counting ticks let a
+        // slow loop (DirectInput calls stalling while another app fights over the wheel) stretch
+        // the push, and the wheel held at the stop, for as long as the stall lasted.
         if (calib_.exchange(false)) {
-            if (wheel.IsOpen()) { calibTicks = (int)(0.4 / dt); calibStartX = lastX; pulseTicks = 0; }
-            else calibResult_ = 98;   // no wheel: never leave it pending (it would push when one appears)
+            if (wheel.IsOpen()) {
+                calibOn = true; calibEnd = tickNow + (int64_t)(kCalibPushSec * QpcFreq());
+                calibHaveStart = haveX; calibStartX = haveX ? x : 0; calibReads = haveX ? 1 : 0; pulseTicks = 0;
+            } else calibResult_ = 98;   // no wheel: never leave it pending (it would push when one appears)
         }
-        if (calibTicks > 0) {
-            target = 0.12;
-            if (--calibTicks == 0) {
-                long delta = lastX - calibStartX;
-                calibResult_ = std::abs(delta) < 150 ? 99 : (delta > 0 ? 1 : -1);
+        if (calibOn) {
+            if (calibCancel_.exchange(false)) calibOn = false;           // Apex mode gave up waiting
+            else if (!wheel.IsOpen()) { calibOn = false; calibResult_ = 98; }
+            else {
+                target = 0.12;
+                if (haveX) {
+                    if (!calibHaveStart) { calibHaveStart = true; calibStartX = x; }
+                    ++calibReads;
+                }
+                if (tickNow >= calibEnd) {
+                    calibOn = false;
+                    calibResult_ = CalibVerdict(calibHaveStart, calibReads, lastX - calibStartX);
+                }
             }
         }
+        calibrating_ = calibOn;
 
         // Soft limiter: linear up to 70% of the limit, then compressed (tanh) so the force keeps
         // building instead of going flat. "Clipping" = demand beyond the limit itself.

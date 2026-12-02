@@ -244,8 +244,9 @@ async function testMain() {
   n = m.events.length;
   m.send({ type: 'listWheels' });
   const wheels = await m.waitFor((e) => e.type === 'wheels', 15000, n);
-  check(wheels && Array.isArray(wheels.list) && wheels.list.every((w) => typeof w.name === 'string' && /^\{[0-9A-F-]{36}\}$/i.test(w.guid) && typeof w.selected === 'boolean'),
-    'listWheels -> wheels {list:[{name,guid,selected}]}', wheels && JSON.stringify(wheels.list));
+  check(wheels && Array.isArray(wheels.list) && wheels.list.every((w) => typeof w.name === 'string' && /^\{[0-9A-F-]{36}\}$/i.test(w.guid) &&
+    /^\{[0-9A-F-]{36}\}$/i.test(w.product) && typeof w.selected === 'boolean'),
+    'listWheels -> wheels {list:[{name,guid,product,selected}]}', wheels && JSON.stringify(wheels.list));
 
   // calibrate / test pulse with no wheel (only when nothing force-feedback is attached)
   if (wheels && wheels.list.length === 0) {

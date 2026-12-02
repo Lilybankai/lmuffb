@@ -20,6 +20,20 @@ inline double GameForceToDI(double total, int dirSign, bool invert) {
 // The test pulse must push the wheel RIGHT physically. 0 (refused) while not calibrated.
 inline double TestPulseDI(int dirSign) { return 0.15 * dirSign; }
 
+// Direction calibration: the engine pushes +0.12 (DirectInput units) for kCalibPushSec of wall
+// clock and compares the wheel angle before and after. Result codes (Engine::TakeCalibResult):
+//   +1 / -1  a positive DirectInput force turns the wheel right / left
+//   99       the wheel didn't move (held by the game's own FFB, a vendor SDK, a hand, or limit 0)
+//   98       no wheel open (or it closed during the push)
+//   97       the wheel couldn't be read during the push (another app took it)
+const double kCalibPushSec = 0.4;
+const long kCalibMinMove = 150;   // DirectInput X units (of 65536) the wheel must move
+inline int CalibVerdict(bool haveStart, int reads, long delta) {
+    if (!haveStart || reads < 2) return 97;
+    if ((delta < 0 ? -delta : delta) < kCalibMinMove) return 99;
+    return delta > 0 ? 1 : -1;
+}
+
 // Legacy ini -> dirModel 2.
 inline bool MigrateInvert(bool invertOld, int dirSign) { return invertOld != (dirSign == -1); }
 

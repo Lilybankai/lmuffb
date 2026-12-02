@@ -291,6 +291,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             g_calibMsg = L"FAILED - wheel didn't move. Hands off and retry";
         } else if (r == 98) {
             g_calibMsg = L"FAILED - no wheel open";
+        } else if (r == 97) {
+            g_calibMsg = L"FAILED - couldn't read the wheel (another app has it?). Close the game and retry";
         }
         UpdateStatus();
         return 0;

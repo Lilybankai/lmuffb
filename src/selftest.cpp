@@ -79,6 +79,15 @@ void TestDirection() {
     for (int inv = 0; inv <= 1; ++inv)
         Check(GameForceToDI(0.8, 0, inv != 0) == 0.0, F("dirSign=0 invert=%d: game force blocked", inv));
     Check(TestPulseDI(0) == 0.0, "dirSign=0: test pulse refused (0)");
+
+    Out("--- calibration verdict (every outcome is a result code, never 'still pending') ---");
+    Check(CalibVerdict(true, 400, 2400) == 1, "moved +2400: +1 (positive DI turns right)");
+    Check(CalibVerdict(true, 400, -900) == -1, "moved -900: -1");
+    Check(CalibVerdict(true, 400, 149) == 99 && CalibVerdict(true, 400, -149) == 99, "moved under 150 either way: 99 didn't move");
+    Check(CalibVerdict(true, 400, 150) == 1, "exactly 150 counts as moved");
+    Check(CalibVerdict(false, 0, 0) == 97, "no steering read at all: 97 no reading");
+    Check(CalibVerdict(true, 1, 3000) == 97, "only the starting read (wheel lost straight after): 97");
+    Check(kCalibPushSec > 0.2 && kCalibPushSec < 1.0, "the push lasts well under a second of wall clock");
 }
 
 void TestIniMigration(const std::wstring& root) {
